@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -44,6 +45,8 @@ import com.example.model.GenreSortField
 import com.example.model.Song
 import com.example.model.SortDirection
 import com.example.model.TrackSwipeAction
+import com.example.ui.components.MikaScreenHeader
+import com.example.ui.components.MikaSelectionTopBar
 import com.example.ui.components.MikaVerticalFastScroller
 import com.example.ui.components.SongRow
 import com.example.ui.components.TrackArtwork
@@ -71,6 +74,15 @@ fun GenresScreen(
             currentField = sortField,
             currentDirection = sortDirection,
             labelProvider = { it.label },
+            iconProvider = { field ->
+                when (field) {
+                    GenreSortField.NAME -> MikaIcons.Category
+                    GenreSortField.TRACK_COUNT -> MikaIcons.MusicNote
+                    GenreSortField.DURATION -> MikaIcons.Clock
+                    GenreSortField.MOST_PLAYED -> MikaIcons.StatusUp
+                    GenreSortField.AVERAGE_DURATION -> MikaIcons.SliderHorizontal
+                }
+            },
             onSelect = onUpdateSort,
             onDismiss = { showSortSheet = false }
         )
@@ -79,33 +91,16 @@ fun GenresScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "Genres",
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontFamily = BrandDisplayFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 22.sp
-                        ),
-                        maxLines = 1
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                        Icon(MikaIcons.ArrowLeft, contentDescription = "Back", modifier = Modifier.size(24.dp))
-                    }
-                },
+            MikaScreenHeader(
+                title = "Genres",
+                onNavigationClick = onBack,
                 actions = {
                     TextButton(onClick = { showSortSheet = true }) {
                         Icon(MikaIcons.Sort, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(sortField.label, fontWeight = FontWeight.Bold)
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
+                }
             )
         }
     ) { padding ->
@@ -145,7 +140,7 @@ fun GenresScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                items(genres, key = { it.name }) { genre ->
+                items(genres, key = { it.name }, contentType = { "genre_row" }) { genre ->
                     Surface(
                         onClick = { onGenreClick(genre.name) },
                         shape = RoundedCornerShape(16.dp),
@@ -210,33 +205,45 @@ fun GenreDetailScreen(
     swipeRightAction: TrackSwipeAction = TrackSwipeAction.NONE,
     onToggleFavorite: (Song) -> Unit = {},
     onExecuteSwipeAction: (Song, TrackSwipeAction) -> Unit = { _, _ -> },
-    onRateAndMood: (Song) -> Unit = {}
+    onRateAndMood: (Song) -> Unit = {},
+    selectedSongIds: Set<Long> = emptySet(),
+    onToggleSongSelection: (Long) -> Unit = {},
+    onSelectAllVisible: (List<Song>) -> Unit = {},
+    onClearSelection: () -> Unit = {},
+    onBulkFavorite: () -> Unit = {},
+    onBulkEditTags: () -> Unit = {},
+    onBulkAddToQueue: () -> Unit = {},
+    onBulkAddToPlaylist: () -> Unit = {},
+    onBulkCopyOrMove: () -> Unit = {},
+    onBulkHide: () -> Unit = {},
+    onBulkMoveToTrash: () -> Unit = {}
 ) {
+    val isSelectionMode = selectedSongIds.isNotEmpty()
+    BackHandler(enabled = isSelectionMode) { onClearSelection() }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = genreName,
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontFamily = BrandDisplayFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 22.sp
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                        Icon(MikaIcons.ArrowLeft, contentDescription = "Back", modifier = Modifier.size(24.dp))
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+            if (isSelectionMode) {
+                MikaSelectionTopBar(
+                    selectedCount = selectedSongIds.size,
+                    onClearSelection = onClearSelection,
+                    onSelectAllVisible = { onSelectAllVisible(songs) },
+                    onBulkFavorite = onBulkFavorite,
+                    onBulkEditTags = onBulkEditTags,
+                    onBulkAddToQueue = onBulkAddToQueue,
+                    onBulkAddToPlaylist = onBulkAddToPlaylist,
+                    onBulkCopyOrMove = onBulkCopyOrMove,
+                    onBulkHide = onBulkHide,
+                    onBulkMoveToTrash = onBulkMoveToTrash,
+                    applyStatusBarsPadding = true
                 )
-            )
+            } else {
+                MikaScreenHeader(
+                    title = genreName,
+                    onNavigationClick = onBack
+                )
+            }
         }
     ) { padding ->
         val listState = rememberLazyListState()
@@ -284,16 +291,19 @@ fun GenreDetailScreen(
                 }
             }
 
-            items(songs, key = { it.id }) { song ->
+            items(songs, key = { it.id }, contentType = { "song_row" }) { song ->
                 SongRow(
                     song = song,
                     isCurrentTrack = song.id == currentSongId,
                     isPlaying = isPlaying,
-                    isSelectionMode = false,
-                    isSelected = false,
+                    isSelectionMode = isSelectionMode,
+                    isSelected = song.id in selectedSongIds,
                     showLyricsBadge = showLyricsBadges,
-                    onClick = { onPlaySong(song, songs) },
-                    onLongClick = { onSongMoreClick(song) },
+                    onClick = {
+                        if (isSelectionMode) onToggleSongSelection(song.id)
+                        else onPlaySong(song, songs)
+                    },
+                    onLongClick = { onToggleSongSelection(song.id) },
                     onMoreClick = { onSongMoreClick(song) },
                     onLyricsBadgeLongClick = onLyricsBadgeLongClick?.let { cb -> { cb(song) } },
                     showLikeButton = showLikeButton,

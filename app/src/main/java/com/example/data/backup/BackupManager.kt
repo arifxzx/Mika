@@ -19,21 +19,29 @@ import com.example.model.ArtistSortField
 import com.example.model.ArtworkGestureAction
 import com.example.model.BackgroundEffect
 import com.example.model.BottomNavDest
+import com.example.model.BottomNavMode
+import com.example.model.BottomNavStyle
 import com.example.model.CrossfadeStyle
 import com.example.model.EqPreset
 import com.example.model.EqualizerState
 import com.example.model.FolderSortField
 import com.example.model.FullPlayerConfig
 import com.example.model.GradientStyle
+import com.example.model.HomeSectionId
+import com.example.model.LibraryTabStyle
 import com.example.model.MainTab
+import com.example.model.MikaFontOption
 import com.example.model.MiniPlayerConfig
 import com.example.model.PlaybackIconStyle
 import com.example.model.PlayerBackgroundMode
+import com.example.model.PlayingTrackHighlightStyle
 import com.example.model.PlaylistSortField
 import com.example.model.SeekBarStyle
+import com.example.model.SongTileStyle
 import com.example.model.SortDirection
 import com.example.model.SortField
 import com.example.model.SoundControlSettings
+import com.example.model.StatsSectionId
 import com.example.model.TabLongPressAction
 import com.example.model.TabTapAction
 import com.example.model.ThemeMode
@@ -59,13 +67,13 @@ import java.util.zip.ZipOutputStream
 
 @Serializable
 data class BackupSettingsDto(
-    val themeMode: String = ThemeMode.DARK.name,
+    val themeMode: String = ThemeMode.SYSTEM.name,
     val accentColorId: String = "electric_blue",
     val customAccentArgb: Long = 0L,
     val autoColoring: Boolean = false,
     val applyColorOnApp: Boolean = true,
     val applyColorOnPlayer: Boolean = true,
-    val gradientStyle: String = GradientStyle.SUBTLE_LINEAR.name,
+    val gradientStyle: String = GradientStyle.AURORA_DUAL.name,
     val applyGradientToMiniPlayer: Boolean = true,
     val applyGradientToFullPlayer: Boolean = true,
     val applyGradientToSurfaces: Boolean = true,
@@ -78,13 +86,15 @@ data class BackupSettingsDto(
     val skipIntervalSec: Int = 5,
     val rememberLastPosition: Boolean = true,
     val showLyricsBadges: Boolean = true,
-    val fontScale: Float = 1.0f,
-    val appIconScale: Float = 1.0f,
+    val fontScale: Float = 0.95f,
+    val generalFont: String = MikaFontOption.LEXEND_DECA.name,
+    val headingFont: String = MikaFontOption.LEXEND_DECA.name,
+    val appIconScale: Float = 0.95f,
     val cornerRadiusDp: Int = 16,
     val seekBarStyle: String = SeekBarStyle.SLEEK_CAPSULE.name,
     val showActualWaveformSeekbar: Boolean = false,
     val showLiveWaveformSeekbar: Boolean = false,
-    val playbackIconStyle: String = PlaybackIconStyle.NORMAL.name,
+    val playbackIconStyle: String = PlaybackIconStyle.BROKEN.name,
     val enabledTabs: List<String> = listOf(
         MainTab.SONGS.name,
         MainTab.PLAYLISTS.name,
@@ -92,7 +102,7 @@ data class BackupSettingsDto(
         MainTab.ARTISTS.name
     ),
     val defaultTab: String = MainTab.SONGS.name,
-    val tabTapAction: String = TabTapAction.OPEN_TAB.name,
+    val tabTapAction: String = TabTapAction.SCROLL_TOP.name,
     val tabLongPressAction: String = TabLongPressAction.CUSTOMIZE_TABS.name,
     val excludedFolders: List<String> = emptyList(),
     val minDurationSec: Int = 0,
@@ -102,9 +112,16 @@ data class BackupSettingsDto(
     val extensionBlacklist: List<String> = emptyList(),
     val groupArtworkByAlbum: Boolean = false,
     val showActualArtworkRatio: Boolean = false,
+    val showActualArtworkInLists: Boolean = false,
     val showLikeButtonInList: Boolean = false,
+    val trackSwipeEnabled: Boolean = false,
     val swipeLeftAction: String = TrackSwipeAction.ADD_TO_QUEUE.name,
     val swipeRightAction: String = TrackSwipeAction.FAVORITE.name,
+    val libraryTabStyle: String = LibraryTabStyle.PILLS.name,
+    val playingTrackHighlightStyle: String = PlayingTrackHighlightStyle.AURORA_GLOW.name,
+    val songTileStyle: String = SongTileStyle.CLASSIC_ROW.name,
+    val statsSectionOrder: List<String> = StatsSectionId.entries.map { it.name },
+    val hiddenStatsSections: List<String> = emptyList(),
     val swipeToOpenDrawer: Boolean = true,
     val playlistSortField: String = PlaylistSortField.CREATED_AT.name,
     val playlistSortDirection: String = SortDirection.DESCENDING.name,
@@ -114,13 +131,18 @@ data class BackupSettingsDto(
     val albumSortDirection: String = SortDirection.ASCENDING.name,
     val artistSortField: String = ArtistSortField.NAME.name,
     val artistSortDirection: String = SortDirection.ASCENDING.name,
-    val showBottomNavBar: Boolean = true,
+    val showBottomNavBar: Boolean = false,
+    val bottomNavMode: String = BottomNavMode.DESTINATIONS.name,
+    val hideTopLibraryTabs: Boolean = false,
+    val bottomNavStyle: String = BottomNavStyle.CAPSULE_DOCK.name,
     val bottomNavOrder: List<String> = BottomNavDest.entries.map { it.name },
     val hiddenBottomNavItems: List<String> = emptyList(),
     val allowSimultaneousPlayback: Boolean = false,
     val autoScanAudio: Boolean = true,
     val autoScanVideo: Boolean = true,
+    val includeVideosInLibrary: Boolean = false,
     val videoGridView: Boolean = false,
+    val queueSwipeEnabled: Boolean = true,
     val autoBackupIntervalDays: Int = 0,
     val enableFoldersHierarchy: Boolean = true,
     val skipSingleSubfolder: Boolean = true,
@@ -130,19 +152,28 @@ data class BackupSettingsDto(
     val crossfadeTriggerLastSec: Int = 5,
     val crossfadeStyle: String = "DEFAULT",
     val playPauseFadeEnabled: Boolean = false,
-    val playFadeDurationMs: Int = 500,
-    val pauseFadeDurationMs: Int = 500,
+    val playFadeDurationMs: Int = 800,
+    val pauseFadeDurationMs: Int = 200,
     val jumpToFirstAfterQueue: Boolean = true,
-    val previousButtonReplays: Boolean = true,
+    val previousButtonReplays: Boolean = false,
     val restorePositionMinDurationMin: Int = 10,
     val enableBlurEffect: Boolean = false,
     val enableGlowEffect: Boolean = true,
     val enableParallaxEffect: Boolean = false,
     val backgroundEffect: String = "NONE",
-    val playerBackgroundMode: String = "MESH_GRADIENT",
+    val playerBackgroundMode: String = PlayerBackgroundMode.NONE.name,
     val playerBackgroundVignette: Boolean = true,
     val playerBackgroundAnimated: Boolean = true,
     val playerBackgroundColorWhenExpanded: Boolean = true,
+    val playerBackgroundBlurDp: Int = 20,
+    val playerBackgroundDimAlpha: Float = 0.40f,
+    val playerBackgroundIntensity: Float = 1.0f,
+    val showHomeGreeting: Boolean = true,
+    val homeSectionOrder: List<String> = HomeSectionId.entries.map { it.name },
+    val hiddenHomeSections: List<String> = emptyList(),
+    val showStatisticsFeature: Boolean = false,
+    val hideStatusBar: Boolean = false,
+    val pinnedFolders: List<String> = emptyList(),
     val pickColorsFromWallpaper: Boolean = false,
     val forceMiniPlayerTrackColors: Boolean = false,
     val usePitchBlack: Boolean = false,
@@ -150,7 +181,7 @@ data class BackupSettingsDto(
     val doubleTapToToggleLyrics: Boolean = true,
     val artworkTapAction: String = "ARTWORK_OPEN",
     val artworkLongPressAction: String = "INFO",
-    val appIconPreset: String = AppIconPreset.AURORA_GLASS.name,
+    val appIconPreset: String = AppIconPreset.HEADPHONE_M.name,
     val widgetConfig: WidgetConfig = WidgetConfig(),
     val miniPlayerConfig: MiniPlayerConfig = MiniPlayerConfig(),
     val fullPlayerConfig: FullPlayerConfig = FullPlayerConfig(),
@@ -253,9 +284,12 @@ data class BackupRestoreSummary(
 
 object BackupManager {
 
-    private const val MIKA_ROOT_FOLDER = "mika"
-    private const val BACKUP_SUBFOLDER = "backup"
-    private const val LEGACY_MIKA_FOLDER = "Mika"
+    private const val MIKA_ROOT_FOLDER = "Mika"
+    private const val BACKUP_SUBFOLDER = "Backups"
+    private const val ARTWORK_SUBFOLDER = "Artworks"
+    private const val LEGACY_BACKUP_SUBFOLDER = "Backup"
+    private const val LEGACY_MIKA_FOLDER = "mika"
+    private const val LEGACY_SUBFOLDER = "backup"
     private const val LEGACY_BACKUP_DIR = "backups"
     private const val MAX_LOCAL_BACKUPS = 8
 
@@ -266,7 +300,34 @@ object BackupManager {
     }
 
     /**
-     * Primary backup directory at /mika/backup inside storage (or Documents/mika/backup / internal fallback).
+     * Automatically ensures Internal Storage/Mika/Backups and Internal Storage/Mika/Artworks
+     * (plus Documents/Pictures/internal fallbacks) exist cleanly.
+     */
+    fun ensureMikaStorageFolders(context: Context) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            val extRoot = Environment.getExternalStorageDirectory()
+            if (extRoot != null) {
+                File(File(extRoot, MIKA_ROOT_FOLDER), BACKUP_SUBFOLDER).apply { if (!exists()) mkdirs() }
+                File(File(extRoot, MIKA_ROOT_FOLDER), ARTWORK_SUBFOLDER).apply { if (!exists()) mkdirs() }
+            }
+        }
+        runCatching {
+            val docsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+            File(File(docsDir, MIKA_ROOT_FOLDER), BACKUP_SUBFOLDER).apply { if (!exists()) mkdirs() }
+        }
+        runCatching {
+            val picsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            File(File(picsDir, MIKA_ROOT_FOLDER), ARTWORK_SUBFOLDER).apply { if (!exists()) mkdirs() }
+        }
+        runCatching {
+            File(File(context.filesDir, MIKA_ROOT_FOLDER), BACKUP_SUBFOLDER).apply { if (!exists()) mkdirs() }
+            File(File(context.filesDir, MIKA_ROOT_FOLDER), ARTWORK_SUBFOLDER).apply { if (!exists()) mkdirs() }
+        }
+    }
+
+    /**
+     * Primary backup directory at Internal Storage/Mika/Backups (or Documents/Mika/Backups / internal fallback).
      */
     fun getBackupDirectory(context: Context): File {
         val internalMikaBackup = File(File(context.filesDir, MIKA_ROOT_FOLDER), BACKUP_SUBFOLDER).apply {
@@ -303,15 +364,27 @@ object BackupManager {
             val extRoot = Environment.getExternalStorageDirectory()
             File(File(extRoot, MIKA_ROOT_FOLDER), BACKUP_SUBFOLDER)
                 .takeIf { it.exists() && it.isDirectory }?.let { dirs.add(it) }
+            File(File(extRoot, MIKA_ROOT_FOLDER), LEGACY_BACKUP_SUBFOLDER)
+                .takeIf { it.exists() && it.isDirectory }?.let { dirs.add(it) }
+            File(File(extRoot, LEGACY_MIKA_FOLDER), LEGACY_SUBFOLDER)
+                .takeIf { it.exists() && it.isDirectory }?.let { dirs.add(it) }
         }
         runCatching {
             val docsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
             File(File(docsDir, MIKA_ROOT_FOLDER), BACKUP_SUBFOLDER)
                 .takeIf { it.exists() && it.isDirectory }?.let { dirs.add(it) }
-            File(docsDir, LEGACY_MIKA_FOLDER)
+            File(File(docsDir, MIKA_ROOT_FOLDER), LEGACY_BACKUP_SUBFOLDER)
+                .takeIf { it.exists() && it.isDirectory }?.let { dirs.add(it) }
+            File(File(docsDir, LEGACY_MIKA_FOLDER), LEGACY_SUBFOLDER)
+                .takeIf { it.exists() && it.isDirectory }?.let { dirs.add(it) }
+            File(docsDir, MIKA_ROOT_FOLDER)
                 .takeIf { it.exists() && it.isDirectory }?.let { dirs.add(it) }
         }
         File(File(context.filesDir, MIKA_ROOT_FOLDER), BACKUP_SUBFOLDER)
+            .takeIf { it.exists() && it.isDirectory }?.let { dirs.add(it) }
+        File(File(context.filesDir, MIKA_ROOT_FOLDER), LEGACY_BACKUP_SUBFOLDER)
+            .takeIf { it.exists() && it.isDirectory }?.let { dirs.add(it) }
+        File(File(context.filesDir, LEGACY_MIKA_FOLDER), LEGACY_SUBFOLDER)
             .takeIf { it.exists() && it.isDirectory }?.let { dirs.add(it) }
         File(context.filesDir, LEGACY_MIKA_FOLDER).takeIf { it.exists() && it.isDirectory }?.let { dirs.add(it) }
         File(context.filesDir, LEGACY_BACKUP_DIR).takeIf { it.exists() && it.isDirectory }?.let { dirs.add(it) }
@@ -672,9 +745,29 @@ object BackupManager {
         }
 
         if (context != null && payload.customLyrics.isNotEmpty()) {
-            payload.customLyrics.forEach { (id, rawLyrics) ->
-                if (byId.containsKey(id)) {
-                    LyricsParser.saveCustomLyrics(context, id, rawLyrics)
+            val metaByOldId = HashMap<Long, Triple<String, String, String>>()
+            payload.songUserStates.forEach { st ->
+                metaByOldId[st.songId] = Triple(st.filePath, st.title, st.artist)
+            }
+            payload.playlists.forEach { pl ->
+                pl.tracks.forEach { tr ->
+                    metaByOldId.putIfAbsent(tr.songId, Triple(tr.filePath, tr.title, ""))
+                }
+            }
+            payload.playHistory.forEach { h ->
+                metaByOldId.putIfAbsent(h.songId, Triple(h.filePath, h.title, ""))
+            }
+            payload.customLyrics.forEach { (oldId, rawLyrics) ->
+                val meta = metaByOldId[oldId]
+                val resolvedId = resolveSongId(
+                    songId = oldId,
+                    filePath = meta?.first.orEmpty(),
+                    title = meta?.second.orEmpty(),
+                    artist = meta?.third.orEmpty()
+                )
+                if (resolvedId != null) {
+                    LyricsParser.saveCustomLyrics(context, resolvedId, rawLyrics)
+                    dao.setHasLyrics(resolvedId, true)
                 }
             }
         }
@@ -785,6 +878,8 @@ object BackupManager {
         rememberLastPosition = rememberLastPosition,
         showLyricsBadges = showLyricsBadges,
         fontScale = fontScale,
+        generalFont = generalFont.name,
+        headingFont = headingFont.name,
         appIconScale = appIconScale,
         cornerRadiusDp = cornerRadiusDp,
         seekBarStyle = seekBarStyle.name,
@@ -803,9 +898,16 @@ object BackupManager {
         extensionBlacklist = extensionBlacklist.toList(),
         groupArtworkByAlbum = groupArtworkByAlbum,
         showActualArtworkRatio = showActualArtworkRatio,
+        showActualArtworkInLists = showActualArtworkInLists,
         showLikeButtonInList = showLikeButtonInList,
+        trackSwipeEnabled = trackSwipeEnabled,
         swipeLeftAction = swipeLeftAction.name,
         swipeRightAction = swipeRightAction.name,
+        libraryTabStyle = libraryTabStyle.name,
+        playingTrackHighlightStyle = playingTrackHighlightStyle.name,
+        songTileStyle = songTileStyle.name,
+        statsSectionOrder = statsSectionOrder.map { it.name },
+        hiddenStatsSections = hiddenStatsSections.map { it.name },
         swipeToOpenDrawer = swipeToOpenDrawer,
         playlistSortField = playlistSortField.name,
         playlistSortDirection = playlistSortDirection.name,
@@ -816,12 +918,17 @@ object BackupManager {
         artistSortField = artistSortField.name,
         artistSortDirection = artistSortDirection.name,
         showBottomNavBar = showBottomNavBar,
+        bottomNavMode = bottomNavMode.name,
+        hideTopLibraryTabs = hideTopLibraryTabs,
+        bottomNavStyle = bottomNavStyle.name,
         bottomNavOrder = bottomNavOrder.map { it.name },
         hiddenBottomNavItems = hiddenBottomNavItems.map { it.name },
         allowSimultaneousPlayback = allowSimultaneousPlayback,
         autoScanAudio = autoScanAudio,
         autoScanVideo = autoScanVideo,
+        includeVideosInLibrary = includeVideosInLibrary,
         videoGridView = videoGridView,
+        queueSwipeEnabled = queueSwipeEnabled,
         autoBackupIntervalDays = autoBackupIntervalDays,
         enableFoldersHierarchy = enableFoldersHierarchy,
         skipSingleSubfolder = skipSingleSubfolder,
@@ -844,6 +951,15 @@ object BackupManager {
         playerBackgroundVignette = playerBackgroundVignette,
         playerBackgroundAnimated = playerBackgroundAnimated,
         playerBackgroundColorWhenExpanded = playerBackgroundColorWhenExpanded,
+        playerBackgroundBlurDp = playerBackgroundBlurDp,
+        playerBackgroundDimAlpha = playerBackgroundDimAlpha,
+        playerBackgroundIntensity = playerBackgroundIntensity,
+        showHomeGreeting = showHomeGreeting,
+        homeSectionOrder = homeSectionOrder.map { it.name },
+        hiddenHomeSections = hiddenHomeSections.map { it.name },
+        showStatisticsFeature = showStatisticsFeature,
+        hideStatusBar = hideStatusBar,
+        pinnedFolders = pinnedFolders.toList(),
         pickColorsFromWallpaper = pickColorsFromWallpaper,
         forceMiniPlayerTrackColors = forceMiniPlayerTrackColors,
         usePitchBlack = usePitchBlack,
@@ -876,13 +992,13 @@ object BackupManager {
         val parsedHiddenNav = hiddenBottomNavItems.mapNotNull { runCatching { BottomNavDest.valueOf(it) }.getOrNull() }.toSet()
 
         return AppSettings(
-            themeMode = runCatching { ThemeMode.valueOf(themeMode) }.getOrDefault(ThemeMode.DARK),
+            themeMode = runCatching { ThemeMode.valueOf(themeMode) }.getOrDefault(ThemeMode.SYSTEM),
             accentColorId = accentColorId,
             customAccentArgb = customAccentArgb,
             autoColoring = autoColoring,
             applyColorOnApp = applyColorOnApp,
             applyColorOnPlayer = applyColorOnPlayer,
-            gradientStyle = runCatching { GradientStyle.valueOf(gradientStyle) }.getOrDefault(GradientStyle.SUBTLE_LINEAR),
+            gradientStyle = runCatching { GradientStyle.valueOf(gradientStyle) }.getOrDefault(GradientStyle.AURORA_DUAL),
             applyGradientToMiniPlayer = applyGradientToMiniPlayer,
             applyGradientToFullPlayer = applyGradientToFullPlayer,
             applyGradientToSurfaces = applyGradientToSurfaces,
@@ -896,15 +1012,18 @@ object BackupManager {
             rememberLastPosition = rememberLastPosition,
             showLyricsBadges = showLyricsBadges,
             fontScale = fontScale,
+            generalFont = runCatching { MikaFontOption.valueOf(generalFont) }.getOrDefault(MikaFontOption.LEXEND_DECA),
+            headingFont = runCatching { MikaFontOption.valueOf(headingFont) }.getOrDefault(MikaFontOption.LEXEND_DECA),
             appIconScale = appIconScale.coerceIn(0.80f, 1.30f),
             cornerRadiusDp = cornerRadiusDp.coerceIn(4, 28),
-            seekBarStyle = runCatching { SeekBarStyle.valueOf(seekBarStyle) }.getOrDefault(SeekBarStyle.SLEEK_CAPSULE),
+            seekBarStyle = if (seekBarStyle == "TICK_RULER") SeekBarStyle.SLEEK_CAPSULE
+                else runCatching { SeekBarStyle.valueOf(seekBarStyle) }.getOrDefault(SeekBarStyle.SLEEK_CAPSULE),
             showActualWaveformSeekbar = showActualWaveformSeekbar,
             showLiveWaveformSeekbar = showLiveWaveformSeekbar,
-            playbackIconStyle = runCatching { PlaybackIconStyle.valueOf(playbackIconStyle) }.getOrDefault(PlaybackIconStyle.NORMAL),
+            playbackIconStyle = runCatching { PlaybackIconStyle.valueOf(playbackIconStyle) }.getOrDefault(PlaybackIconStyle.BROKEN),
             enabledTabs = tabs,
             defaultTab = defTab,
-            tabTapAction = runCatching { TabTapAction.valueOf(tabTapAction) }.getOrDefault(TabTapAction.OPEN_TAB),
+            tabTapAction = runCatching { TabTapAction.valueOf(tabTapAction) }.getOrDefault(TabTapAction.SCROLL_TOP),
             tabLongPressAction = runCatching { TabLongPressAction.valueOf(tabLongPressAction) }.getOrDefault(TabLongPressAction.CUSTOMIZE_TABS),
             excludedFolders = excludedFolders.toSet(),
             minDurationSec = minDurationSec,
@@ -914,9 +1033,19 @@ object BackupManager {
             extensionBlacklist = extensionBlacklist.toSet(),
             groupArtworkByAlbum = groupArtworkByAlbum,
             showActualArtworkRatio = showActualArtworkRatio,
+            showActualArtworkInLists = showActualArtworkInLists,
             showLikeButtonInList = showLikeButtonInList,
+            trackSwipeEnabled = trackSwipeEnabled,
+            queueSwipeEnabled = queueSwipeEnabled,
             swipeLeftAction = runCatching { TrackSwipeAction.valueOf(swipeLeftAction) }.getOrDefault(TrackSwipeAction.ADD_TO_QUEUE),
             swipeRightAction = runCatching { TrackSwipeAction.valueOf(swipeRightAction) }.getOrDefault(TrackSwipeAction.FAVORITE),
+            libraryTabStyle = runCatching { LibraryTabStyle.valueOf(libraryTabStyle) }.getOrDefault(LibraryTabStyle.PILLS),
+            playingTrackHighlightStyle = runCatching { PlayingTrackHighlightStyle.valueOf(playingTrackHighlightStyle) }.getOrDefault(PlayingTrackHighlightStyle.AURORA_GLOW),
+            songTileStyle = runCatching { SongTileStyle.valueOf(songTileStyle) }.getOrDefault(SongTileStyle.CLASSIC_ROW),
+            statsSectionOrder = statsSectionOrder.mapNotNull { runCatching { StatsSectionId.valueOf(it) }.getOrNull() }
+                .distinct()
+                .let { list -> (list + StatsSectionId.entries.filter { it !in list }) },
+            hiddenStatsSections = hiddenStatsSections.mapNotNull { runCatching { StatsSectionId.valueOf(it) }.getOrNull() }.toSet(),
             swipeToOpenDrawer = swipeToOpenDrawer,
             playlistSortField = runCatching { PlaylistSortField.valueOf(playlistSortField) }.getOrDefault(PlaylistSortField.CREATED_AT),
             playlistSortDirection = runCatching { SortDirection.valueOf(playlistSortDirection) }.getOrDefault(SortDirection.DESCENDING),
@@ -927,11 +1056,15 @@ object BackupManager {
             artistSortField = runCatching { ArtistSortField.valueOf(artistSortField) }.getOrDefault(ArtistSortField.NAME),
             artistSortDirection = runCatching { SortDirection.valueOf(artistSortDirection) }.getOrDefault(SortDirection.ASCENDING),
             showBottomNavBar = showBottomNavBar,
+            bottomNavMode = runCatching { BottomNavMode.valueOf(bottomNavMode) }.getOrDefault(BottomNavMode.DESTINATIONS),
+            hideTopLibraryTabs = hideTopLibraryTabs,
+            bottomNavStyle = runCatching { BottomNavStyle.valueOf(bottomNavStyle) }.getOrDefault(BottomNavStyle.CAPSULE_DOCK),
             bottomNavOrder = parsedNavOrder,
             hiddenBottomNavItems = parsedHiddenNav,
             allowSimultaneousPlayback = allowSimultaneousPlayback,
             autoScanAudio = autoScanAudio,
             autoScanVideo = autoScanVideo,
+            includeVideosInLibrary = includeVideosInLibrary,
             videoGridView = videoGridView,
             autoBackupIntervalDays = autoBackupIntervalDays,
             enableFoldersHierarchy = enableFoldersHierarchy,
@@ -951,10 +1084,21 @@ object BackupManager {
             enableGlowEffect = enableGlowEffect,
             enableParallaxEffect = enableParallaxEffect,
             backgroundEffect = runCatching { BackgroundEffect.valueOf(backgroundEffect) }.getOrDefault(BackgroundEffect.NONE),
-            playerBackgroundMode = runCatching { PlayerBackgroundMode.valueOf(playerBackgroundMode) }.getOrDefault(PlayerBackgroundMode.MESH_GRADIENT),
+            playerBackgroundMode = runCatching { PlayerBackgroundMode.valueOf(playerBackgroundMode) }.getOrDefault(PlayerBackgroundMode.NONE),
             playerBackgroundVignette = playerBackgroundVignette,
             playerBackgroundAnimated = playerBackgroundAnimated,
             playerBackgroundColorWhenExpanded = playerBackgroundColorWhenExpanded,
+            playerBackgroundBlurDp = playerBackgroundBlurDp.coerceIn(0, 40),
+            playerBackgroundDimAlpha = playerBackgroundDimAlpha.coerceIn(0.15f, 0.75f),
+            playerBackgroundIntensity = playerBackgroundIntensity.coerceIn(0.4f, 1.6f),
+            showHomeGreeting = showHomeGreeting,
+            homeSectionOrder = homeSectionOrder.mapNotNull { runCatching { HomeSectionId.valueOf(it) }.getOrNull() }
+                .distinct()
+                .let { list -> list + HomeSectionId.entries.filter { it !in list } },
+            hiddenHomeSections = hiddenHomeSections.mapNotNull { runCatching { HomeSectionId.valueOf(it) }.getOrNull() }.toSet(),
+            showStatisticsFeature = showStatisticsFeature,
+            hideStatusBar = hideStatusBar,
+            pinnedFolders = pinnedFolders.toSet(),
             pickColorsFromWallpaper = pickColorsFromWallpaper,
             forceMiniPlayerTrackColors = forceMiniPlayerTrackColors,
             usePitchBlack = usePitchBlack,
@@ -962,7 +1106,10 @@ object BackupManager {
             doubleTapToToggleLyrics = doubleTapToToggleLyrics,
             artworkTapAction = runCatching { ArtworkGestureAction.valueOf(artworkTapAction) }.getOrDefault(ArtworkGestureAction.ARTWORK_OPEN),
             artworkLongPressAction = runCatching { ArtworkGestureAction.valueOf(artworkLongPressAction) }.getOrDefault(ArtworkGestureAction.INFO),
-            appIconPreset = runCatching { AppIconPreset.valueOf(appIconPreset) }.getOrDefault(AppIconPreset.AURORA_GLASS),
+            appIconPreset = when (appIconPreset) {
+                "CLASSIC", "PRISM_PULSE" -> AppIconPreset.HEADPHONE_M
+                else -> runCatching { AppIconPreset.valueOf(appIconPreset) }.getOrDefault(AppIconPreset.HEADPHONE_M)
+            },
             widgetConfig = widgetConfig,
             miniPlayerConfig = miniPlayerConfig,
             fullPlayerConfig = fullPlayerConfig,

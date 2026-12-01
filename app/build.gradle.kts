@@ -14,11 +14,11 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "dev.sagor.hsnmse"
+    applicationId = "dev.sagor.mika"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.3"
+    versionCode = 6
+    versionName = "1.0.6 Alpha"
 
     ndk {
       abiFilters += "arm64-v8a"
@@ -48,7 +48,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -68,7 +69,18 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        it.systemProperty(
+          "robolectric.dependency.repo.url",
+          "https://maven-central.storage-download.googleapis.com/maven2"
+        )
+        it.systemProperty("robolectric.dependency.repo.id", "gcs-maven-central")
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -151,4 +163,16 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
+}
+
+val exportApkToOutput by tasks.registering(Copy::class) {
+  from(layout.buildDirectory.dir("outputs/apk/debug")) {
+    include("app-debug.apk")
+    rename("app-debug.apk", "MikaPlayer-debug.apk")
+  }
+  into(rootProject.layout.projectDirectory.dir("output"))
+}
+
+afterEvaluate {
+  tasks.findByName("assembleDebug")?.finalizedBy(exportApkToOutput)
 }

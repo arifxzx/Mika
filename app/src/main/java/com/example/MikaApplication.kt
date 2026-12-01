@@ -39,6 +39,7 @@ class MikaApplication : Application(), ImageLoaderFactory {
         audioEffectsController = AudioEffectsController()
         playbackController = PlaybackController(this, repository, audioEffectsController)
         videoPlaybackController = VideoPlaybackController(this)
+        com.example.util.MikaLogManager.log("App", "Mika Player initialized")
 
         playbackController.onBeforeAudioPlay = {
             videoPlaybackController.pause()

@@ -20,7 +20,11 @@ import com.example.model.Song
         Index(value = ["isFavorite"]),
         Index(value = ["lastPlayedAt"]),
         Index(value = ["playCount"]),
-        Index(value = ["dateAddedSec"])
+        Index(value = ["dateAddedSec"]),
+        Index(value = ["isTrashed", "isHidden", "dateAddedSec"]),
+        Index(value = ["isTrashed", "isHidden", "lastPlayedAt"]),
+        Index(value = ["isTrashed", "isHidden", "playCount", "lastPlayedAt"]),
+        Index(value = ["isTrashed", "isHidden", "isFavorite"])
     ]
 )
 data class SongEntity(
@@ -50,7 +54,8 @@ data class SongEntity(
     val trashedAt: Long = 0L,
     val isHidden: Boolean = false,
     val mood: String = "",
-    val rating: Int = 0
+    val rating: Int = 0,
+    val lastPlaybackPositionMs: Long = 0L
 ) {
     fun toDomain(): Song = Song(
         id = id,
@@ -79,7 +84,8 @@ data class SongEntity(
         trashedAt = trashedAt,
         isHidden = isHidden,
         mood = mood,
-        rating = rating
+        rating = rating,
+        lastPlaybackPositionMs = lastPlaybackPositionMs
     )
 }
 

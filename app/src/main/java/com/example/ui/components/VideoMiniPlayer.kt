@@ -120,13 +120,16 @@ fun FloatingVideoPipOverlay(
             offsetY.snapTo(offsetY.value.coerceIn(minY, maxY))
         }
 
-        val shape = RoundedCornerShape(16.dp)
+        val shape = RoundedCornerShape(18.dp)
         Surface(
             shape = shape,
-            shadowElevation = 18.dp,
+            shadowElevation = 20.dp,
             tonalElevation = 10.dp,
             color = Color.Black,
-            border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.24f)),
+            border = BorderStroke(
+                width = 1.4.dp,
+                color = if (videoState.isPlaying) accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.24f)
+            ),
             modifier = Modifier
                 .offset { IntOffset(offsetX.value.roundToInt(), offsetY.value.roundToInt()) }
                 .width(pipWidthDp)
@@ -164,7 +167,6 @@ fun FloatingVideoPipOverlay(
                             setZOrderMediaOverlay(true)
                             holder.setKeepScreenOn(true)
                             heldSurface = this
-                            onAttachSurface(this)
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -204,54 +206,60 @@ fun FloatingVideoPipOverlay(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(
+                            MikaTooltipIconButton(
+                                description = "Expand video",
                                 onClick = onExpand,
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(34.dp)
                                     .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.45f))
+                                    .background(Color.Black.copy(alpha = 0.52f))
                                     .testTag("video_pip_expand")
                             ) {
                                 Icon(
                                     imageVector = MikaIcons.Fullscreen,
                                     contentDescription = "Expand video",
                                     tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
-                            IconButton(
+                            MikaTooltipIconButton(
+                                description = "Close video",
                                 onClick = onDismiss,
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(34.dp)
                                     .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.45f))
+                                    .background(Color.Black.copy(alpha = 0.52f))
                                     .testTag("video_pip_close")
                             ) {
                                 Icon(
                                     imageVector = MikaIcons.Close,
                                     contentDescription = "Close video",
                                     tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
 
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(accent.copy(alpha = 0.90f))
-                                .clickable(onClick = onTogglePlayPause)
-                                .testTag("video_pip_play_pause")
+                        MikaIconTooltip(
+                            description = if (videoState.isPlaying) "Pause" else "Play",
+                            modifier = Modifier.align(Alignment.Center)
                         ) {
-                            Icon(
-                                imageVector = if (videoState.isPlaying) MikaIcons.PauseBold else MikaIcons.PlayBold,
-                                contentDescription = if (videoState.isPlaying) "Pause" else "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(accent.copy(alpha = 0.90f))
+                                    .clickable(onClick = onTogglePlayPause)
+                                    .testTag("video_pip_play_pause")
+                            ) {
+                                Icon(
+                                    imageVector = if (videoState.isPlaying) MikaIcons.PauseBold else MikaIcons.PlayBold,
+                                    contentDescription = if (videoState.isPlaying) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
 
                         Text(

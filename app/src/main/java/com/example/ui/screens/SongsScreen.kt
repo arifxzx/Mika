@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -50,10 +51,17 @@ fun SongsScreen(
     onToggleFavorite: ((Song) -> Unit)? = null,
     onExecuteSwipeAction: ((Song, com.example.model.TrackSwipeAction) -> Unit)? = null,
     onRateAndMood: ((Song) -> Unit)? = null,
+    scrollToTopTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val isSelectionMode = selectedSongIds.isNotEmpty()
     val listState = rememberLazyListState()
+
+    LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -106,7 +114,7 @@ fun SongsScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("songs_list"),
-                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 172.dp),
+                    contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 172.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(

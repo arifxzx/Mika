@@ -40,6 +40,13 @@ class VideoPlaybackController(
 
     var onBeforeVideoPlay: (() -> Unit)? = null
 
+    companion object {
+        internal fun clampSeekTarget(currentPosMs: Long, deltaMs: Long, durationMs: Long): Long {
+            val raw = currentPosMs + deltaMs
+            return if (durationMs > 0L) raw.coerceIn(0L, durationMs) else raw.coerceAtLeast(0L)
+        }
+    }
+
     private fun ensurePlayer(): ExoPlayer {
         exoPlayer?.let { return it }
         val attrs = AudioAttributes.Builder()
@@ -109,12 +116,18 @@ class VideoPlaybackController(
         }
     }
 
-    fun playVideo(video: VideoItem, queue: List<VideoItem> = listOf(video), openFullScreen: Boolean = true) {
+    fun playVideo(
+        video: VideoItem,
+        queue: List<VideoItem> = listOf(video),
+        openFullScreen: Boolean = true,
+        startPositionMs: Long = 0L
+    ) {
         onBeforeVideoPlay?.invoke()
         val list = if (queue.isEmpty()) listOf(video) else queue
         val startIndex = list.indexOfFirst { it.id == video.id }.coerceAtLeast(0)
         val player = ensurePlayer()
         val mediaItems = list.map { MediaItem.fromUri(Uri.parse(it.contentUri)) }
+        val safeStartPos = startPositionMs.coerceAtLeast(0L)
 
         if (video.width > 0 && video.height > 0) {
             _videoAspectRatio.value = video.width.toFloat() / video.height.toFloat()
@@ -124,13 +137,15 @@ class VideoPlaybackController(
             currentVideo = video,
             queue = list,
             currentIndex = startIndex,
-            positionMs = 0L,
+            positionMs = safeStartPos,
             durationMs = video.durationMs,
             isFullScreenOpen = openFullScreen,
             isControlsLocked = false
         )
-        player.setMediaItems(mediaItems, startIndex, 0L)
+        player.setMediaItems(mediaItems, startIndex, safeStartPos)
         player.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+        player.volume = if (_state.value.isMuted) 0f else 1f
+        player.repeatMode = if (_state.value.isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         player.prepare()
         player.play()
     }
@@ -162,7 +177,7 @@ class VideoPlaybackController(
     fun seekRelative(deltaMs: Long) {
         val player = exoPlayer ?: return
         val duration = player.duration.coerceAtLeast(_state.value.durationMs).coerceAtLeast(0L)
-        val target = (player.currentPosition + deltaMs).coerceIn(0L, duration.coerceAtLeast(Long.MAX_VALUE))
+        val target = clampSeekTarget(player.currentPosition, deltaMs, duration)
         seekTo(target)
     }
 
@@ -183,7 +198,7 @@ class VideoPlaybackController(
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        val safe = speed.coerceIn(0.25f, 3.0f)
+        val safe = speed.coerceIn(0.25f, 2.5f)
         exoPlayer?.playbackParameters = PlaybackParameters(safe)
         _state.value = _state.value.copy(playbackSpeed = safe)
     }
@@ -204,6 +219,10 @@ class VideoPlaybackController(
         val player = exoPlayer ?: return
         val list = _state.value.queue
         if (index in list.indices) {
+            onBeforeVideoPlay?.invoke()
+            if (player.playbackState == Player.STATE_IDLE) {
+                player.prepare()
+            }
             player.seekToDefaultPosition(index)
             player.play()
         }

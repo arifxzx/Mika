@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,10 +22,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import com.example.model.Song
 import com.example.model.TrackSwipeAction
 import com.example.model.VideoItem
+import com.example.ui.components.MikaSelectionTopBar
+import com.example.ui.components.MikaTooltipIconButton
 import com.example.ui.components.PlaylistCollageArtwork
 import com.example.ui.components.SongRow
 import com.example.ui.components.TrackArtwork
@@ -62,6 +71,7 @@ private enum class SearchScopeFilter(val label: String) {
     ALL("All"),
     SONGS("Songs"),
     ARTISTS("Artists"),
+    ALBUM_ARTISTS("Album Artists"),
     ALBUMS("Albums"),
     GENRES("Genres"),
     PLAYLISTS("Playlists"),
@@ -96,10 +106,44 @@ fun SearchScreen(
     swipeRightAction: TrackSwipeAction = TrackSwipeAction.NONE,
     onToggleFavorite: (Song) -> Unit = {},
     onExecuteSwipeAction: (Song, TrackSwipeAction) -> Unit = { _, _ -> },
-    onRateAndMood: (Song) -> Unit = {}
+    onRateAndMood: (Song) -> Unit = {},
+    selectedSongIds: Set<Long> = emptySet(),
+    onToggleSongSelection: (Long) -> Unit = {},
+    onSelectAllVisible: (List<Song>) -> Unit = {},
+    onClearSelection: () -> Unit = {},
+    onBulkFavorite: () -> Unit = {},
+    onBulkEditTags: () -> Unit = {},
+    onBulkAddToQueue: () -> Unit = {},
+    onBulkAddToPlaylist: () -> Unit = {},
+    onBulkCopyOrMove: () -> Unit = {},
+    onBulkHide: () -> Unit = {},
+    onBulkMoveToTrash: () -> Unit = {},
+    onShuffleSongs: ((List<Song>) -> Unit)? = null,
+    onAddAllToQueue: ((List<Song>) -> Unit)? = null
 ) {
+    val isSelectionMode = selectedSongIds.isNotEmpty()
+    BackHandler(enabled = isSelectionMode) { onClearSelection() }
+
     var confirmClearHistory by remember { mutableStateOf(false) }
     var activeFilter by remember { mutableStateOf(SearchScopeFilter.ALL) }
+    var showSearchActionsMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(query, results) {
+        val currentCount = when (activeFilter) {
+            SearchScopeFilter.ALL -> Int.MAX_VALUE
+            SearchScopeFilter.SONGS -> results.songs.size
+            SearchScopeFilter.ARTISTS -> results.artists.size
+            SearchScopeFilter.ALBUM_ARTISTS -> results.albumArtists.size
+            SearchScopeFilter.ALBUMS -> results.albums.size
+            SearchScopeFilter.GENRES -> results.genres.size
+            SearchScopeFilter.PLAYLISTS -> results.playlists.size
+            SearchScopeFilter.FOLDERS -> results.folders.size
+            SearchScopeFilter.VIDEOS -> results.videos.size
+        }
+        if (currentCount == 0) {
+            activeFilter = SearchScopeFilter.ALL
+        }
+    }
 
     if (confirmClearHistory) {
         AlertDialog(
@@ -127,49 +171,64 @@ fun SearchScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-            ) {
-                Row(
+            if (isSelectionMode) {
+                MikaSelectionTopBar(
+                    selectedCount = selectedSongIds.size,
+                    onClearSelection = onClearSelection,
+                    onSelectAllVisible = { onSelectAllVisible(results.songs) },
+                    onBulkFavorite = onBulkFavorite,
+                    onBulkEditTags = onBulkEditTags,
+                    onBulkAddToQueue = onBulkAddToQueue,
+                    onBulkAddToPlaylist = onBulkAddToPlaylist,
+                    onBulkCopyOrMove = onBulkCopyOrMove,
+                    onBulkHide = onBulkHide,
+                    onBulkMoveToTrash = onBulkMoveToTrash,
+                    applyStatusBarsPadding = true
+                )
+            } else {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .statusBarsPadding()
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                        Icon(MikaIcons.ArrowLeft, contentDescription = "Back", modifier = Modifier.size(mikaScaledIcon(24.dp)))
-                    }
-
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        placeholder = { Text("Search songs, videos, artists...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        singleLine = true,
-                        leadingIcon = { Icon(MikaIcons.Search, contentDescription = null, modifier = Modifier.size(22.dp)) },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) {
-                                IconButton(onClick = { onQueryChange("") }) {
-                                    Icon(MikaIcons.Close, contentDescription = "Clear search", modifier = Modifier.size(20.dp))
-                                }
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { onCommitQuery(query) }),
-                        shape = RoundedCornerShape(50),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = Color.Transparent
-                        ),
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp)
-                            .testTag("search_input")
-                    )
-                }
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MikaTooltipIconButton(description = "Back", onClick = onBack, modifier = Modifier.size(48.dp)) {
+                            Icon(MikaIcons.ArrowLeft, contentDescription = "Back", modifier = Modifier.size(mikaScaledIcon(24.dp)))
+                        }
+
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            placeholder = { Text("Search Anything", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            singleLine = true,
+                            leadingIcon = { Icon(MikaIcons.Search, contentDescription = null, modifier = Modifier.size(22.dp)) },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    MikaTooltipIconButton(description = "Clear search", onClick = { onQueryChange("") }) {
+                                        Icon(MikaIcons.Close, contentDescription = "Clear search", modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onCommitQuery(query) }),
+                            shape = RoundedCornerShape(50),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = Color.Transparent
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                                .testTag("search_input")
+                        )
+                    }
 
                 if (query.isNotBlank() && !results.isEmpty) {
                     Row(
@@ -181,10 +240,11 @@ fun SearchScreen(
                     ) {
                         SearchScopeFilter.entries.forEach { scope ->
                             val count = when (scope) {
-                                SearchScopeFilter.ALL -> results.songs.size + results.artists.size + results.albums.size +
-                                    results.genres.size + results.playlists.size + results.folders.size + results.videos.size
+                                SearchScopeFilter.ALL -> results.songs.size + results.artists.size + results.albumArtists.size +
+                                    results.albums.size + results.genres.size + results.playlists.size + results.folders.size + results.videos.size
                                 SearchScopeFilter.SONGS -> results.songs.size
                                 SearchScopeFilter.ARTISTS -> results.artists.size
+                                SearchScopeFilter.ALBUM_ARTISTS -> results.albumArtists.size
                                 SearchScopeFilter.ALBUMS -> results.albums.size
                                 SearchScopeFilter.GENRES -> results.genres.size
                                 SearchScopeFilter.PLAYLISTS -> results.playlists.size
@@ -205,9 +265,170 @@ fun SearchScreen(
                             }
                         }
                     }
+                    if (results.songs.isNotEmpty() && (activeFilter == SearchScopeFilter.ALL || activeFilter == SearchScopeFilter.SONGS)) {
+                        val outlineStroke = BorderStroke(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .testTag("search_results_action_bar"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    onCommitQuery(query)
+                                    val cb = onShuffleSongs
+                                    if (cb != null) {
+                                        cb(results.songs)
+                                    } else {
+                                        val shuffled = results.songs.shuffled()
+                                        shuffled.firstOrNull()?.let { onPlaySong(it, shuffled) }
+                                    }
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = Color.Transparent,
+                                border = outlineStroke,
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .width(56.dp)
+                                    .testTag("search_shuffle_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = MikaIcons.Shuffle,
+                                        contentDescription = "Shuffle results",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = {
+                                    onCommitQuery(query)
+                                    results.songs.firstOrNull()?.let { onPlaySong(it, results.songs) }
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = Color.Transparent,
+                                border = outlineStroke,
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .width(56.dp)
+                                    .testTag("search_play_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = MikaIcons.PlayBold,
+                                        contentDescription = "Play results",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = { onSelectAllVisible(results.songs) },
+                                shape = RoundedCornerShape(50),
+                                color = Color.Transparent,
+                                border = outlineStroke,
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .testTag("search_select_btn")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 18.dp)
+                                ) {
+                                    Text(
+                                        text = "Select",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.weight(1f))
+
+                            Box {
+                                Surface(
+                                    onClick = { showSearchActionsMenu = true },
+                                    shape = CircleShape,
+                                    color = Color.Transparent,
+                                    border = outlineStroke,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .testTag("search_more_btn")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = MikaIcons.MoreVert,
+                                            contentDescription = "More search actions",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = showSearchActionsMenu,
+                                    onDismissRequest = { showSearchActionsMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(MikaIcons.PlayBold, null, modifier = Modifier.size(18.dp)) },
+                                        text = { Text("Play All", fontWeight = FontWeight.SemiBold) },
+                                        onClick = {
+                                            showSearchActionsMenu = false
+                                            onCommitQuery(query)
+                                            results.songs.firstOrNull()?.let { onPlaySong(it, results.songs) }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(MikaIcons.Shuffle, null, modifier = Modifier.size(18.dp)) },
+                                        text = { Text("Shuffle All", fontWeight = FontWeight.SemiBold) },
+                                        onClick = {
+                                            showSearchActionsMenu = false
+                                            onCommitQuery(query)
+                                            val cb = onShuffleSongs
+                                            if (cb != null) cb(results.songs)
+                                            else {
+                                                val shuffled = results.songs.shuffled()
+                                                shuffled.firstOrNull()?.let { onPlaySong(it, shuffled) }
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(MikaIcons.Queue, null, modifier = Modifier.size(18.dp)) },
+                                        text = { Text("Add All to Queue", fontWeight = FontWeight.SemiBold) },
+                                        onClick = {
+                                            showSearchActionsMenu = false
+                                            val qCb = onAddAllToQueue
+                                            if (qCb != null) {
+                                                qCb(results.songs)
+                                            } else {
+                                                onSelectAllVisible(results.songs)
+                                                onBulkAddToQueue()
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(MikaIcons.SelectAll, null, modifier = Modifier.size(18.dp)) },
+                                        text = { Text("Select All (${results.songs.size})", fontWeight = FontWeight.SemiBold) },
+                                        onClick = {
+                                            showSearchActionsMenu = false
+                                            onSelectAllVisible(results.songs)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
     ) { padding ->
         if (query.isBlank()) {
             Column(
@@ -266,13 +487,13 @@ fun SearchScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = "Global Media Search",
+                            text = "Search Your Music",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Find songs, artists, albums, genres, playlists, folders & videos.",
+                            text = "Find songs, artists, album artists, albums, folders, and videos.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -291,7 +512,7 @@ fun SearchScreen(
                 Text("No matches for \"$query\"", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Try a different title, artist, genre, mood, or video name.",
+                    text = "Try a different title, artist, genre, mood or video name.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -306,19 +527,23 @@ fun SearchScreen(
             ) {
                 if (results.songs.isNotEmpty() && (activeFilter == SearchScopeFilter.ALL || activeFilter == SearchScopeFilter.SONGS)) {
                     item { GroupTitle("Songs (${results.songs.size})") }
-                    items(results.songs, key = { "s_${it.id}" }) { song ->
+                    items(results.songs, key = { "s_${it.id}" }, contentType = { "song_row" }) { song ->
                         SongRow(
                             song = song,
                             isCurrentTrack = song.id == currentSongId,
                             isPlaying = isPlaying,
-                            isSelectionMode = false,
-                            isSelected = false,
+                            isSelectionMode = isSelectionMode,
+                            isSelected = song.id in selectedSongIds,
                             showLyricsBadge = showLyricsBadges,
                             onClick = {
-                                onCommitQuery(query)
-                                onPlaySong(song, results.songs)
+                                if (isSelectionMode) {
+                                    onToggleSongSelection(song.id)
+                                } else {
+                                    onCommitQuery(query)
+                                    onPlaySong(song, results.songs)
+                                }
                             },
-                            onLongClick = { onSongMoreClick(song) },
+                            onLongClick = { onToggleSongSelection(song.id) },
                             onMoreClick = { onSongMoreClick(song) },
                             showLikeButton = showLikeButton,
                             swipeLeftAction = swipeLeftAction,
@@ -332,7 +557,7 @@ fun SearchScreen(
 
                 if (results.artists.isNotEmpty() && (activeFilter == SearchScopeFilter.ALL || activeFilter == SearchScopeFilter.ARTISTS)) {
                     item { GroupTitle("Artists (${results.artists.size})") }
-                    items(results.artists, key = { "ar_${it.id}_${it.name}" }) { artist ->
+                    items(results.artists, key = { "ar_${it.id}_${it.name}" }, contentType = { "artist_row" }) { artist ->
                         Surface(
                             onClick = {
                                 onCommitQuery(query)
@@ -360,9 +585,43 @@ fun SearchScreen(
                     }
                 }
 
+                if (results.albumArtists.isNotEmpty() && (activeFilter == SearchScopeFilter.ALL || activeFilter == SearchScopeFilter.ALBUM_ARTISTS)) {
+                    item { GroupTitle("Album Artists (${results.albumArtists.size})") }
+                    items(results.albumArtists, key = { "aa_${it.id}_${it.name}" }, contentType = { "album_artist_row" }) { albumArtist ->
+                        Surface(
+                            onClick = {
+                                onCommitQuery(query)
+                                onOpenArtist(albumArtist.id)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (albumArtist.representativeSong != null) {
+                                    TrackArtwork(song = albumArtist.representativeSong, modifier = Modifier.size(42.dp))
+                                } else {
+                                    Icon(MikaIcons.User, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text(albumArtist.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${albumArtist.albumCount} albums · ${albumArtist.songCount} tracks",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (results.albums.isNotEmpty() && (activeFilter == SearchScopeFilter.ALL || activeFilter == SearchScopeFilter.ALBUMS)) {
                     item { GroupTitle("Albums (${results.albums.size})") }
-                    items(results.albums, key = { "al_${it.id}_${it.name}" }) { album ->
+                    items(results.albums, key = { "al_${it.id}_${it.name}" }, contentType = { "album_row" }) { album ->
                         Surface(
                             onClick = {
                                 onCommitQuery(query)
@@ -392,7 +651,7 @@ fun SearchScreen(
 
                 if (results.genres.isNotEmpty() && (activeFilter == SearchScopeFilter.ALL || activeFilter == SearchScopeFilter.GENRES)) {
                     item { GroupTitle("Genres (${results.genres.size})") }
-                    items(results.genres, key = { "gn_${it.name}" }) { genre ->
+                    items(results.genres, key = { "gn_${it.name}" }, contentType = { "genre_row" }) { genre ->
                         Surface(
                             onClick = {
                                 onCommitQuery(query)
@@ -422,7 +681,7 @@ fun SearchScreen(
 
                 if (results.playlists.isNotEmpty() && (activeFilter == SearchScopeFilter.ALL || activeFilter == SearchScopeFilter.PLAYLISTS)) {
                     item { GroupTitle("Playlists (${results.playlists.size})") }
-                    items(results.playlists, key = { "pl_${it.id}" }) { pl ->
+                    items(results.playlists, key = { "pl_${it.id}" }, contentType = { "playlist_row" }) { pl ->
                         Surface(
                             onClick = {
                                 onCommitQuery(query)
@@ -448,7 +707,7 @@ fun SearchScreen(
 
                 if (results.folders.isNotEmpty() && (activeFilter == SearchScopeFilter.ALL || activeFilter == SearchScopeFilter.FOLDERS)) {
                     item { GroupTitle("Folders (${results.folders.size})") }
-                    items(results.folders, key = { "fd_${it.path}" }) { folder ->
+                    items(results.folders, key = { "fd_${it.path}" }, contentType = { "folder_row" }) { folder ->
                         Surface(
                             onClick = {
                                 onCommitQuery(query)
@@ -474,7 +733,7 @@ fun SearchScreen(
 
                 if (results.videos.isNotEmpty() && (activeFilter == SearchScopeFilter.ALL || activeFilter == SearchScopeFilter.VIDEOS)) {
                     item { GroupTitle("Videos (${results.videos.size})") }
-                    items(results.videos, key = { "vd_${it.id}_${it.contentUri}" }) { video ->
+                    items(results.videos, key = { "vd_${it.id}_${it.contentUri}" }, contentType = { "video_row" }) { video ->
                         Surface(
                             onClick = {
                                 onCommitQuery(query)
