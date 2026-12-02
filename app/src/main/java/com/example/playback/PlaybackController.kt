@@ -4,7 +4,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Looper
 import android.view.SurfaceView
+import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -24,9 +26,11 @@ import com.example.model.RepeatMode
 import com.example.model.SleepTimerState
 import com.example.model.Song
 import com.example.model.SoundControlSettings
+import com.example.util.MikaLogManager
 import com.example.widget.MikaMusicWidgetProvider
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,7 +53,17 @@ class PlaybackController(
     private val repository: MusicRepository,
     private val audioEffectsController: AudioEffectsController
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private enum class PendingWidgetAction {
+        PLAY_PAUSE,
+        NEXT,
+        PREV
+    }
+
+    private val playbackExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        MikaLogManager.log("Playback", "Unhandled playback coroutine error", throwable)
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + playbackExceptionHandler)
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
@@ -77,6 +91,7 @@ class PlaybackController(
     private var soundControlPersistJob: Job? = null
     private var hasRestoredSession = false
     private var pendingQueueRequest: PendingQueueRequest? = null
+    private var pendingWidgetAction: PendingWidgetAction? = null
     private var seekHoldUntilElapsedMs: Long = 0L
     private var pendingSeekSongId: Long? = null
     private var pendingSeekTargetMs: Long = 0L
@@ -350,7 +365,9 @@ class PlaybackController(
     fun connect() {
         if (controllerFuture != null) return
         val token = SessionToken(context, ComponentName(context, MikaPlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
+        val future = MediaController.Builder(context, token)
+            .setApplicationLooper(Looper.getMainLooper())
+            .buildAsync()
         controllerFuture = future
         future.addListener({
             val controller = runCatching { future.get() }.getOrNull()
@@ -368,12 +385,13 @@ class PlaybackController(
             val pending = pendingQueueRequest
             if (pending != null) {
                 pendingQueueRequest = null
+                pendingWidgetAction = null
                 hasRestoredSession = true
                 playQueue(pending.songs, pending.startIndex, pending.shuffle, pending.playlistId)
             } else {
                 restoreSavedPlaybackIfEmpty()
             }
-        }, MoreExecutors.directExecutor())
+        }, ContextCompat.getMainExecutor(context))
     }
 
     private fun attachPlayerListener(player: Player) {
@@ -570,6 +588,14 @@ class PlaybackController(
                 )
                 setQueueInternal(savedQueue, startIndex, startPos, playWhenReady = false)
             }
+            val queuedWidget = pendingWidgetAction
+            pendingWidgetAction = null
+            when (queuedWidget) {
+                PendingWidgetAction.PLAY_PAUSE -> togglePlayPause()
+                PendingWidgetAction.NEXT -> skipNext()
+                PendingWidgetAction.PREV -> skipPrevious()
+                null -> Unit
+            }
         }
     }
 
@@ -725,7 +751,7 @@ class PlaybackController(
         // Pre-cache artwork for the starting track and batch-list cached files once on IO
         val (startArtworkBytes, cachedFileNames) = withContext(Dispatchers.IO) {
             val bytes = startSong?.let { extractJpegBytes(it) }
-            val names = ArtworkManager.cacheDir(context).list()?.toHashSet().orEmpty()
+            val names = com.example.cache.PerTrackArtworkCache.thumbDir(context).list()?.toHashSet().orEmpty()
             bytes to names
         }
 
@@ -787,15 +813,26 @@ class PlaybackController(
     }
 
     private suspend fun extractJpegBytes(song: Song): ByteArray? {
-        val cachedFile = ArtworkManager.getCachedFileForTrack(context, song.id, song.dateModifiedSec)
-        if (cachedFile.exists() && cachedFile.length() in 1L..524_288L) {
-            val direct = runCatching { cachedFile.readBytes() }.getOrNull()
+        val maxInlineIpcBytes = 160_000
+        val trackKey = song.resolvedTrackKey()
+        val cachedWebp = com.example.cache.PerTrackArtworkCache.thumbArtworkFileIfExists(context, trackKey)
+            ?: com.example.cache.PerTrackArtworkCache.fullArtworkFileIfExists(context, trackKey)
+        if (cachedWebp != null && cachedWebp.length() in 1L..maxInlineIpcBytes.toLong()) {
+            val direct = runCatching { cachedWebp.readBytes() }.getOrNull()
             if (direct != null && direct.isNotEmpty()) return direct
         }
-        val bitmap = ArtworkManager.getOrExtractBitmap(context, song, maxDimension = 384) ?: return null
+        val bitmap = ArtworkManager.getOrExtractBitmap(context, song, maxDimension = 256)
+            ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+            ?: return null
         val stream = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 86, stream)
-        return stream.toByteArray()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+        var bytes = stream.toByteArray()
+        if (bytes.size > maxInlineIpcBytes) {
+            stream.reset()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 60, stream)
+            bytes = stream.toByteArray()
+        }
+        return bytes.takeIf { it.isNotEmpty() && it.size <= maxInlineIpcBytes }
     }
 
     private fun ensureNotificationArtworkForCurrentSong() {
@@ -982,7 +1019,11 @@ class PlaybackController(
     }
 
     fun togglePlayPause() {
-        val player = mediaController ?: return
+        val player = mediaController ?: run {
+            pendingWidgetAction = PendingWidgetAction.PLAY_PAUSE
+            connect()
+            return
+        }
         if (player.mediaItemCount == 0 && queueSongs.isNotEmpty()) {
             playQueue(queueSongs)
             return
@@ -1039,7 +1080,11 @@ class PlaybackController(
     }
 
     fun skipNext() {
-        val player = mediaController ?: return
+        val player = mediaController ?: run {
+            pendingWidgetAction = PendingWidgetAction.NEXT
+            connect()
+            return
+        }
         val curPos = currentEffectivePositionMs(player)
         activeTrackedPosMs = curPos
         saveOutgoingActiveTrackPosition(overridePosMs = curPos)
@@ -1084,7 +1129,11 @@ class PlaybackController(
     }
 
     fun skipPrevious() {
-        val player = mediaController ?: return
+        val player = mediaController ?: run {
+            pendingWidgetAction = PendingWidgetAction.PREV
+            connect()
+            return
+        }
         val curPos = currentEffectivePositionMs(player)
         val replayThresholdMs = if (cachedSettings.previousButtonReplays) {
             cachedSettings.skipIntervalSec * 1000L
@@ -1668,7 +1717,8 @@ class PlaybackController(
         artworkBytes: ByteArray?,
         cachedFileNames: Set<String>? = null
     ): MediaItem {
-        val cachedFile = ArtworkManager.getCachedFileForTrack(context, id, dateModifiedSec)
+        val trackKey = resolvedTrackKey()
+        val cachedFile = com.example.cache.PerTrackArtworkCache.thumbArtworkFile(context, trackKey)
         val hasCachedFile = if (cachedFileNames != null) {
             cachedFile.name in cachedFileNames
         } else {

@@ -9,6 +9,9 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.MikaApplication
+import com.example.cache.MediaStoreContentObserver
+import com.example.cache.PerTrackArtworkCache
+import com.example.cache.TrackCacheExtractionManager
 import com.example.data.backup.LocalBackupFileInfo
 import com.example.data.backup.MikaBackupPayload
 import com.example.data.repository.MusicRepository
@@ -40,6 +43,7 @@ import com.example.model.EqualizerState
 import com.example.model.FolderItem
 import com.example.model.FolderSortField
 import com.example.model.FormatStat
+import com.example.model.isVideoTrack
 import com.example.model.GenreItem
 import com.example.model.GenreSortField
 import com.example.model.GradientStyle
@@ -71,6 +75,7 @@ import com.example.model.VideoItem
 import com.example.model.VideoPlaybackUiState
 import com.example.model.VideoSortField
 import com.example.model.WidgetConfig
+import com.example.model.computeTrackKey
 import com.example.playback.AudioSpectrumAnalyzer
 import com.example.util.AppIconManager
 import com.example.widget.MikaMusicWidgetProvider
@@ -144,6 +149,7 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = app.repository
     val playbackController = app.playbackController
     val videoPlaybackController = app.videoPlaybackController
+    private var mediaStoreObserver: MediaStoreContentObserver? = null
 
     private val _selectedTab = MutableStateFlow(MainTab.SONGS)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
@@ -325,7 +331,7 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
             audioList
         } else {
             val mappedVideos = videoList.map { it.toLibrarySong() }
-            sortSongs(audioList + mappedVideos, sortField, sortDir)
+            sortSongs((audioList + mappedVideos).distinctBy { it.id }, sortField, sortDir)
         }
     }
         .flowOn(Dispatchers.Default)
@@ -686,12 +692,29 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         observeCurrentTrackArtAndLyrics()
+        viewModelScope.launch {
+            combine(
+                playbackState.map { it.isPlaying }.distinctUntilChanged(),
+                videoState.map { it.isPlaying }.distinctUntilChanged()
+            ) { audioPlaying, videoPlaying -> audioPlaying || videoPlaying }
+                .distinctUntilChanged()
+                .collect { active ->
+                    TrackCacheExtractionManager.setPlaybackActive(active)
+                }
+        }
+        mediaStoreObserver = MediaStoreContentObserver(app) {
+            scheduleDebouncedRescan()
+        }.also { it.register() }
         viewModelScope.launch(Dispatchers.IO) {
             delay(350L)
             runCatching { com.example.data.backup.BackupManager.ensureMikaStorageFolders(app) }
+            PerTrackArtworkCache.ensureCacheVersionReady(app, app.database.mikaDao())
             com.example.cache.MikaPersistentCache.runStartupMaintenance(app)
             _cacheSizeBytes.value = repository.getTotalCacheSizeBytes()
             refreshLocalBackups()
+            if (app.database.mikaDao().countTracksNeedingExtraction() > 0) {
+                TrackCacheExtractionManager.enqueueBackgroundSync(app)
+            }
         }
         viewModelScope.launch {
             delay(1500L)
@@ -700,6 +723,12 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
                 refreshLocalBackups()
             }
         }
+    }
+
+    override fun onCleared() {
+        mediaStoreObserver?.unregister()
+        mediaStoreObserver = null
+        super.onCleared()
     }
 
     private fun observeCurrentTrackArtAndLyrics() {
@@ -1670,6 +1699,10 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.settingsDataStore.updateTrackSwipeActions(left, right) }
     }
 
+    fun setQueueSwipeActions(left: TrackSwipeAction? = null, right: TrackSwipeAction? = null) {
+        viewModelScope.launch { repository.settingsDataStore.updateQueueSwipeActions(left, right) }
+    }
+
     fun setLibraryTabStyle(style: LibraryTabStyle) {
         viewModelScope.launch { repository.settingsDataStore.updateLibraryTabStyle(style) }
     }
@@ -2024,6 +2057,108 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
             tapAction = ArtworkGestureAction.ARTWORK_OPEN,
             longPressAction = ArtworkGestureAction.INFO
         )
+    }
+
+    fun setPlayerArtworkGestures(
+        tapAction: ArtworkGestureAction? = null,
+        doubleTapAction: ArtworkGestureAction? = null,
+        longPressAction: ArtworkGestureAction? = null,
+        swipeAction: ArtworkGestureAction? = null
+    ) {
+        viewModelScope.launch {
+            repository.settingsDataStore.updatePlayerArtworkGestures(
+                tapAction = tapAction,
+                doubleTapAction = doubleTapAction,
+                longPressAction = longPressAction,
+                swipeAction = swipeAction
+            )
+        }
+    }
+
+    fun resetPlayerArtworkGestures() {
+        setPlayerArtworkGestures(
+            tapAction = ArtworkGestureAction.ARTWORK_OPEN,
+            doubleTapAction = ArtworkGestureAction.OPEN_LYRICS,
+            longPressAction = ArtworkGestureAction.INFO,
+            swipeAction = ArtworkGestureAction.SWITCH_TRACK
+        )
+    }
+
+    fun setListArtworkGestures(
+        tapAction: ArtworkGestureAction? = null,
+        doubleTapAction: ArtworkGestureAction? = null,
+        longPressAction: ArtworkGestureAction? = null,
+        swipeAction: ArtworkGestureAction? = null
+    ) {
+        viewModelScope.launch {
+            repository.settingsDataStore.updateListArtworkGestures(
+                tapAction = tapAction,
+                doubleTapAction = doubleTapAction,
+                longPressAction = longPressAction,
+                swipeAction = swipeAction
+            )
+        }
+    }
+
+    fun resetListArtworkGestures() {
+        setListArtworkGestures(
+            tapAction = ArtworkGestureAction.NONE,
+            doubleTapAction = ArtworkGestureAction.NONE,
+            longPressAction = ArtworkGestureAction.ARTWORK_OPEN,
+            swipeAction = ArtworkGestureAction.NONE
+        )
+    }
+
+    fun setAsRingtone(song: Song, onNeedWritePermission: () -> Unit) {
+        if (song.isVideoTrack()) {
+            _statusMessage.value = "Video files cannot be set as a ringtone"
+            return
+        }
+        val canWrite = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            runCatching { android.provider.Settings.System.canWrite(app) }.getOrDefault(false)
+        } else true
+        if (!canWrite) {
+            onNeedWritePermission()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val parsed = runCatching { Uri.parse(song.contentUri) }.getOrNull()
+                val ringtoneUri = if (parsed != null && parsed.scheme == "content") {
+                    parsed
+                } else {
+                    // Fallback MediaStore lookup by DATA path
+                    val resolved = app.contentResolver.query(
+                        android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        arrayOf(android.provider.MediaStore.Audio.Media._ID),
+                        "${android.provider.MediaStore.Audio.Media.DATA}=?",
+                        arrayOf(song.filePath),
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val id = cursor.getLong(0)
+                            android.content.ContentUris.withAppendedId(
+                                android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                                id
+                            )
+                        } else null
+                    }
+                    resolved ?: parsed ?: error("Audio URI unavailable")
+                }
+                android.media.RingtoneManager.setActualDefaultRingtoneUri(
+                    app,
+                    android.media.RingtoneManager.TYPE_RINGTONE,
+                    ringtoneUri
+                )
+            }
+            withContext(Dispatchers.Main) {
+                if (result.isSuccess) {
+                    _statusMessage.value = "Set \"${song.title}\" as ringtone"
+                } else {
+                    _statusMessage.value = "Could not set ringtone on this device"
+                }
+            }
+        }
     }
 
     fun saveWidgetConfig(config: WidgetConfig) {
@@ -2619,7 +2754,8 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
             mimeType = mimeType.ifBlank { "video/mp4" },
             sizeBytes = sizeBytes,
             dateAddedSec = dateAddedSec,
-            dateModifiedSec = dateAddedSec
+            dateModifiedSec = dateAddedSec,
+            trackKey = computeTrackKey("", contentUri, libraryId)
         )
     }
 

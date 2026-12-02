@@ -27,7 +27,11 @@ import coil.request.Options
 import coil.size.Dimension
 import com.example.cache.MikaPersistentCache
 import com.example.cache.MikaPersistentCache.CacheCategory
+import com.example.cache.PerTrackArtworkCache
 import com.example.model.Song
+import com.example.model.computeTrackKey
+import com.example.util.MikaLogManager
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -64,8 +68,12 @@ data class TrackArtworkRequest(
     val artist: String,
     val albumId: Long = -1L,
     val tagRevision: Long = 0L,
-    val mimeType: String = ""
-)
+    val mimeType: String = "",
+    val trackKey: String = ""
+) {
+    fun resolvedKey(): String =
+        trackKey.ifBlank { computeTrackKey(filePath = filePath, contentUri = contentUri, id = songId) }
+}
 
 fun Song.toArtworkRequest(): TrackArtworkRequest = TrackArtworkRequest(
     songId = id,
@@ -76,7 +84,8 @@ fun Song.toArtworkRequest(): TrackArtworkRequest = TrackArtworkRequest(
     artist = artist,
     albumId = albumId,
     tagRevision = tagRevision,
-    mimeType = mimeType
+    mimeType = mimeType,
+    trackKey = resolvedTrackKey()
 )
 
 data class ArtworkDetails(
@@ -97,7 +106,10 @@ object ArtworkManager {
     private val trackMutexes = ConcurrentHashMap<Long, Mutex>()
     private val paletteCache = LruCache<String, Pair<Color, Color>>(48)
     private val brightPaletteCache = LruCache<String, Pair<Color, Color>>(48)
-    private val cacheWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cacheWriteExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        MikaLogManager.log("Artwork", "Unhandled artwork cache write failure", throwable)
+    }
+    private val cacheWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + cacheWriteExceptionHandler)
 
     @Volatile
     var groupByAlbumEnabled: Boolean = false
@@ -159,18 +171,24 @@ object ArtworkManager {
     suspend fun loadOriginalArtworkBitmap(
         context: Context,
         song: Song,
-        maxSafeDimension: Int = 2048
+        maxSafeDimension: Int = 1280
     ): Bitmap? = withContext(Dispatchers.IO) {
-        val customFile = getCustomArtworkFile(context, song.id)
-        if (customFile.exists() && customFile.length() > 0L) {
-            decodeFileSampled(customFile.absolutePath, maxSafeDimension)?.let { return@withContext it }
-        }
-        val embedded = extractEmbeddedPictureBytes(context, song.contentUri, song.filePath)
-        if (embedded != null && embedded.isNotEmpty()) {
-            decodeSampledBitmap(embedded, maxSafeDimension)?.let { return@withContext it }
-        }
-        getOrExtractBitmapLocked(context, song.toArtworkRequest(), maxDimension = 1024)
-            ?: SongFallbackArtworkGenerator.generate(song.toArtworkRequest(), 720)
+        val cappedMaxDim = maxSafeDimension.coerceIn(256, 1280)
+        runCatching {
+            val customFile = getCustomArtworkFile(context, song.id)
+            if (customFile.exists() && customFile.length() > 0L) {
+                decodeFileSampled(customFile.absolutePath, cappedMaxDim, preferRgb565 = false)
+                    ?.let { return@withContext it }
+            }
+            val embedded = extractEmbeddedPictureBytes(context, song.contentUri, song.filePath)
+            if (embedded != null && embedded.isNotEmpty()) {
+                decodeSampledBitmap(embedded, cappedMaxDim, preferRgb565 = false)
+                    ?.let { return@withContext it }
+            }
+            getOrExtractBitmapLocked(context, song.toArtworkRequest(), maxDimension = cappedMaxDim.coerceAtMost(900))
+        }.getOrNull() ?: runCatching {
+            SongFallbackArtworkGenerator.generate(song.toArtworkRequest(), 640)
+        }.getOrNull()
     }
 
     suspend fun loadOriginalEmbeddedOrFallbackBitmap(
@@ -178,11 +196,14 @@ object ArtworkManager {
         song: Song,
         maxSafeDimension: Int = 400
     ): Bitmap? = withContext(Dispatchers.IO) {
-        val embedded = extractEmbeddedPictureBytes(context, song.contentUri, song.filePath)
-        if (embedded != null && embedded.isNotEmpty()) {
-            decodeSampledBitmap(embedded, maxSafeDimension)?.let { return@withContext it }
-        }
-        SongFallbackArtworkGenerator.generate(song.toArtworkRequest(), maxSafeDimension.coerceIn(200, 512))
+        val cappedDim = maxSafeDimension.coerceIn(128, 720)
+        runCatching {
+            val embedded = extractEmbeddedPictureBytes(context, song.contentUri, song.filePath)
+            if (embedded != null && embedded.isNotEmpty()) {
+                decodeSampledBitmap(embedded, cappedDim)?.let { return@withContext it }
+            }
+            SongFallbackArtworkGenerator.generate(song.toArtworkRequest(), cappedDim.coerceIn(200, 512))
+        }.getOrNull()
     }
 
     suspend fun getOrExtractBitmapLocked(
@@ -191,22 +212,17 @@ object ArtworkManager {
         maxDimension: Int = 600,
         groupByAlbum: Boolean = groupByAlbumEnabled
     ): Bitmap? {
-        // Fast path: custom per-track cover always wins, then album cover if enabled, then per-track cache
-        val customFile = getCustomArtworkFile(context, req.songId)
-        if (!customFile.exists() && groupByAlbum && req.albumId > 0L) {
-            val albumFile = MikaPersistentCache.getValidDirectFile(
-                context,
-                CacheCategory.ARTWORK,
-                "album_${req.albumId}.jpg"
-            )
-            if (albumFile != null) {
-                decodeFileSampled(albumFile.absolutePath, maxDimension)?.let { return it }
-            }
+        val trackKey = req.resolvedKey()
+        val preferThumb = maxDimension <= 260
+        val cachedWebp = if (preferThumb) {
+            PerTrackArtworkCache.thumbArtworkFileIfExists(context, trackKey)
+                ?: PerTrackArtworkCache.fullArtworkFileIfExists(context, trackKey)
+        } else {
+            PerTrackArtworkCache.fullArtworkFileIfExists(context, trackKey)
+                ?: PerTrackArtworkCache.thumbArtworkFileIfExists(context, trackKey)
         }
-        val trackFileName = "track_${req.songId}_${req.dateModifiedSec}.jpg"
-        val fastCacheFile = MikaPersistentCache.getValidDirectFile(context, CacheCategory.ARTWORK, trackFileName)
-        if (fastCacheFile != null) {
-            decodeFileSampled(fastCacheFile.absolutePath, maxDimension)?.let { return it }
+        if (cachedWebp != null) {
+            decodeFileSampled(cachedWebp.absolutePath, maxDimension)?.let { return it }
         }
 
         if (trackMutexes.size > 512) {
@@ -218,7 +234,7 @@ object ArtworkManager {
         val mutex = trackMutexes.getOrPut(req.songId) { Mutex() }
         return mutex.withLock {
             extractionSemaphore.withPermit {
-                getOrExtractBitmapInternal(context, req, maxDimension, groupByAlbum)
+                getOrExtractBitmapInternal(context, req, maxDimension)
             }
         }
     }
@@ -226,83 +242,69 @@ object ArtworkManager {
     private fun getOrExtractBitmapInternal(
         context: Context,
         req: TrackArtworkRequest,
-        maxDimension: Int,
-        groupByAlbum: Boolean
+        maxDimension: Int
     ): Bitmap? {
+        val trackKey = req.resolvedKey()
+        val preferThumb = maxDimension <= 260
+        val cachedWebp = if (preferThumb) {
+            PerTrackArtworkCache.thumbArtworkFileIfExists(context, trackKey)
+                ?: PerTrackArtworkCache.fullArtworkFileIfExists(context, trackKey)
+        } else {
+            PerTrackArtworkCache.fullArtworkFileIfExists(context, trackKey)
+                ?: PerTrackArtworkCache.thumbArtworkFileIfExists(context, trackKey)
+        }
+        if (cachedWebp != null) {
+            decodeFileSampled(cachedWebp.absolutePath, maxDimension)?.let { return it }
+        }
+
         val customFile = getCustomArtworkFile(context, req.songId)
-        val albumFileName = "album_${req.albumId}.jpg"
-        if (!customFile.exists() && groupByAlbum && req.albumId > 0L) {
-            val albumFile = MikaPersistentCache.getValidDirectFile(context, CacheCategory.ARTWORK, albumFileName)
-            if (albumFile != null) {
-                decodeFileSampled(albumFile.absolutePath, maxDimension)?.let { return it }
-            }
-        }
-
-        val trackFileName = "track_${req.songId}_${req.dateModifiedSec}.jpg"
-        val cacheFile = MikaPersistentCache.getValidDirectFile(context, CacheCategory.ARTWORK, trackFileName)
-        if (cacheFile != null) {
-            val cached = decodeFileSampled(cacheFile.absolutePath, maxDimension)
-            if (cached != null) return cached
-        }
-
-        var isEmbeddedOrCustom = false
-        val fullBitmap: Bitmap = if (customFile.exists() && customFile.length() > 0L) {
-            isEmbeddedOrCustom = true
-            decodeFileSampled(customFile.absolutePath, 600)
-                ?: SongFallbackArtworkGenerator.generate(req, 320)
+        val extractedBitmap: Bitmap? = if (customFile.exists() && customFile.length() > 0L) {
+            decodeFileSampled(customFile.absolutePath, PerTrackArtworkCache.FULL_MAX_DIM_PX, preferRgb565 = false)
         } else if (req.mimeType.startsWith("video/", ignoreCase = true)) {
-            val frame = extractVideoFrameBitmap(context, req.contentUri, req.filePath)
-            if (frame != null) {
-                isEmbeddedOrCustom = true
-                frame
-            } else {
-                SongFallbackArtworkGenerator.generate(req, 320)
-            }
+            extractVideoFrameBitmap(context, req.contentUri, req.filePath)
         } else {
             val embeddedBytes = extractEmbeddedPictureBytes(context, req.contentUri, req.filePath)
             if (embeddedBytes != null && embeddedBytes.isNotEmpty()) {
-                isEmbeddedOrCustom = true
-                decodeSampledBitmap(embeddedBytes, 512)
-                    ?: SongFallbackArtworkGenerator.generate(req, 320)
+                decodeSampledBitmap(embeddedBytes, PerTrackArtworkCache.FULL_MAX_DIM_PX, preferRgb565 = false)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && req.contentUri.isNotBlank()) {
+                runCatching {
+                    context.contentResolver.loadThumbnail(
+                        Uri.parse(req.contentUri),
+                        android.util.Size(
+                            PerTrackArtworkCache.FULL_MAX_DIM_PX,
+                            PerTrackArtworkCache.FULL_MAX_DIM_PX
+                        ),
+                        null
+                    )
+                }.getOrNull()
             } else {
-                SongFallbackArtworkGenerator.generate(req, 320)
+                null
             }
         }
 
-        val returnedBitmap = if (maxDimension < fullBitmap.width && maxDimension in 64..480) {
-            runCatching {
-                Bitmap.createScaledBitmap(fullBitmap, maxDimension, maxDimension, true)
-            }.getOrDefault(fullBitmap)
-        } else {
-            fullBitmap
+        if (extractedBitmap == null) {
+            // Never save fallback/placeholder bitmaps to disk
+            return null
         }
 
-        val keepFullAlive = returnedBitmap === fullBitmap
-        cacheWriteScope.launch {
-            try {
-                runCatching {
-                    MikaPersistentCache.invalidatePrefix(
-                        context = context,
-                        category = CacheCategory.ARTWORK,
-                        filePrefix = "track_${req.songId}_",
-                        excludeFileName = trackFileName
-                    )
-                    val written = MikaPersistentCache.writeDirectFileAtomic(context, CacheCategory.ARTWORK, trackFileName) { out ->
-                        fullBitmap.compress(Bitmap.CompressFormat.JPEG, 84, out)
-                    }
-                    if (written != null && groupByAlbum && req.albumId > 0L && isEmbeddedOrCustom && !customFile.exists()) {
-                        val albumFile = MikaPersistentCache.getValidDirectFile(context, CacheCategory.ARTWORK, albumFileName)
-                        if (albumFile == null) {
-                            MikaPersistentCache.writeDirectFileAtomic(context, CacheCategory.ARTWORK, albumFileName) { albumOut ->
-                                written.inputStream().use { it.copyTo(albumOut) }
-                            }
-                        }
-                    }
-                }
-            } finally {
-                if (!keepFullAlive && !fullBitmap.isRecycled) {
-                    fullBitmap.recycle()
-                }
+        val safeFull = asSoftwareBitmap(extractedBitmap) ?: return null
+        val persistCopy = runCatching { safeFull.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        val returnedBitmap = if (maxDimension < maxOf(safeFull.width, safeFull.height) && !safeFull.isRecycled) {
+            val ratio = maxDimension.toFloat() / maxOf(safeFull.width, safeFull.height).toFloat()
+            val tw = (safeFull.width * ratio).toInt().coerceAtLeast(1)
+            val th = (safeFull.height * ratio).toInt().coerceAtLeast(1)
+            val scaled = runCatching { Bitmap.createScaledBitmap(safeFull, tw, th, true) }.getOrNull()
+            if (scaled != null && scaled !== safeFull && !safeFull.isRecycled) {
+                safeFull.recycle()
+            }
+            scaled ?: safeFull
+        } else {
+            safeFull
+        }
+
+        if (persistCopy != null) {
+            cacheWriteScope.launch {
+                PerTrackArtworkCache.writeBitmapForTrack(context, trackKey, persistCopy)
             }
         }
 
@@ -372,35 +374,91 @@ object ArtworkManager {
         }
     }
 
-    private fun decodeFileSampled(path: String, maxDim: Int): Bitmap? {
+    private fun decodeFileSampled(path: String, maxDim: Int, preferRgb565: Boolean = true): Bitmap? {
+        val safeMaxDim = maxDim.coerceIn(64, 1536)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
+        runCatching { BitmapFactory.decodeFile(path, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sampleSize = 1
-        while (bounds.outWidth / sampleSize > maxDim * 2 ||
-            bounds.outHeight / sampleSize > maxDim * 2
+        while (bounds.outWidth / sampleSize > safeMaxDim ||
+            bounds.outHeight / sampleSize > safeMaxDim
         ) {
             sampleSize *= 2
         }
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.RGB_565
+        val primaryConfig = if (preferRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+        return try {
+            BitmapFactory.decodeFile(
+                path,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = primaryConfig
+                }
+            )
+        } catch (_: OutOfMemoryError) {
+            try {
+                BitmapFactory.decodeFile(
+                    path,
+                    BitmapFactory.Options().apply {
+                        inSampleSize = (sampleSize * 2).coerceAtLeast(2)
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                )
+            } catch (_: Throwable) {
+                null
+            }
+        } catch (_: Throwable) {
+            null
         }
-        return BitmapFactory.decodeFile(path, opts)
     }
 
-    private fun decodeSampledBitmap(bytes: ByteArray, maxDim: Int): Bitmap? {
+    private fun decodeSampledBitmap(bytes: ByteArray, maxDim: Int, preferRgb565: Boolean = true): Bitmap? {
+        if (bytes.isEmpty()) return null
+        val safeMaxDim = maxDim.coerceIn(64, 1536)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sampleSize = 1
-        while (bounds.outWidth / sampleSize > maxDim * 2 ||
-            bounds.outHeight / sampleSize > maxDim * 2
+        while (bounds.outWidth / sampleSize > safeMaxDim ||
+            bounds.outHeight / sampleSize > safeMaxDim
         ) {
             sampleSize *= 2
         }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val primaryConfig = if (preferRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+        return try {
+            BitmapFactory.decodeByteArray(
+                bytes,
+                0,
+                bytes.size,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = primaryConfig
+                }
+            )
+        } catch (_: OutOfMemoryError) {
+            try {
+                BitmapFactory.decodeByteArray(
+                    bytes,
+                    0,
+                    bytes.size,
+                    BitmapFactory.Options().apply {
+                        inSampleSize = (sampleSize * 2).coerceAtLeast(2)
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                )
+            } catch (_: Throwable) {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun asSoftwareBitmap(bitmap: Bitmap): Bitmap? {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) {
+            return runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        }
+        return bitmap
     }
 
     data class ArtworkColorBundle(
@@ -485,8 +543,9 @@ object ArtworkManager {
         return primaryColor to secondaryColor
     }
 
-    private fun extractBestChromaticSeedArgb(bitmap: Bitmap): Int? {
-        val palette = Palette.from(bitmap)
+    private fun extractBestChromaticSeedArgb(bitmap: Bitmap): Int? = runCatching {
+        val safeBitmap = asSoftwareBitmap(bitmap) ?: return@runCatching null
+        val palette = Palette.from(safeBitmap)
             .maximumColorCount(24)
             .clearFilters()
             .generate()
@@ -499,7 +558,6 @@ object ArtworkManager {
             android.graphics.Color.colorToHSV(swatch.rgb, hsv)
             val s = hsv[1]
             val v = hsv[2]
-            // Penalize near-white, near-black, and muddy neutral grays
             if (v < 0.12f || (v > 0.95f && s < 0.12f)) continue
             val chromaFactor = if (s < 0.14f) s * 0.35f else (0.35f + s * 1.25f)
             val luminanceSweetSpot = 1f - abs(v - 0.56f).coerceIn(0f, 0.56f)
@@ -510,16 +568,20 @@ object ArtworkManager {
                 bestSwatchArgb = swatch.rgb
             }
         }
-        if (bestSwatchArgb != null) return bestSwatchArgb
+        if (bestSwatchArgb != null) {
+            if (safeBitmap !== bitmap && !safeBitmap.isRecycled) safeBitmap.recycle()
+            return@runCatching bestSwatchArgb
+        }
 
-        // Fallback: bulk pixel buffer 12x12 grid sampling when Palette finds only tiny or muted regions
-        val w = bitmap.width
-        val h = bitmap.height
-        if (w <= 0 || h <= 0) {
-            return palette.vibrantSwatch?.rgb ?: palette.dominantSwatch?.rgb ?: palette.mutedSwatch?.rgb
+        val w = safeBitmap.width
+        val h = safeBitmap.height
+        if (w <= 0 || h <= 0 || safeBitmap.isRecycled) {
+            if (safeBitmap !== bitmap && !safeBitmap.isRecycled) safeBitmap.recycle()
+            return@runCatching palette.vibrantSwatch?.rgb ?: palette.dominantSwatch?.rgb ?: palette.mutedSwatch?.rgb
         }
         val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        safeBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        if (safeBitmap !== bitmap && !safeBitmap.isRecycled) safeBitmap.recycle()
         val stepX = (w / 12).coerceAtLeast(1)
         val stepY = (h / 12).coerceAtLeast(1)
         var fallbackArgb: Int? = null
@@ -546,11 +608,11 @@ object ArtworkManager {
             }
             y += stepY
         }
-        return fallbackArgb
+        fallbackArgb
             ?: palette.vibrantSwatch?.rgb
             ?: palette.dominantSwatch?.rgb
             ?: palette.mutedSwatch?.rgb
-    }
+    }.getOrNull()
 
     suspend fun saveCustomArtworkFromUri(
         context: Context,
@@ -726,7 +788,9 @@ object ArtworkManager {
     fun clearCache(context: Context): Long {
         paletteCache.evictAll()
         brightPaletteCache.evictAll()
-        var freed = MikaPersistentCache.clearCategory(context, CacheCategory.ARTWORK)
+        var freed = PerTrackArtworkCache.getCacheSizeBytes(context)
+        PerTrackArtworkCache.clearAll(context)
+        freed += MikaPersistentCache.clearCategory(context, CacheCategory.ARTWORK)
         val legacyDir = File(context.cacheDir, CACHE_DIR_NAME)
         if (legacyDir.exists()) {
             legacyDir.listFiles()?.forEach {
@@ -738,57 +802,70 @@ object ArtworkManager {
     }
 
     fun getCacheSizeBytes(context: Context): Long {
-        return MikaPersistentCache.calculateCategorySizeBytes(context, CacheCategory.ARTWORK)
+        return PerTrackArtworkCache.getCacheSizeBytes(context) +
+            MikaPersistentCache.calculateCategorySizeBytes(context, CacheCategory.ARTWORK)
     }
 
     suspend fun inspectArtworkDetails(context: Context, song: Song): ArtworkDetails =
         withContext(Dispatchers.IO) {
-            val customFile = getCustomArtworkFile(context, song.id)
-            var width = 0
-            var height = 0
-            var sizeBytes = 0L
-            var format = "JPEG"
-            val sourceLabel: String
+            runCatching {
+                val customFile = getCustomArtworkFile(context, song.id)
+                var width = 0
+                var height = 0
+                var sizeBytes = 0L
+                var format = "JPEG"
+                val sourceLabel: String
 
-            if (customFile.exists() && customFile.length() > 0L) {
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(customFile.absolutePath, opts)
-                width = opts.outWidth.coerceAtLeast(0)
-                height = opts.outHeight.coerceAtLeast(0)
-                sizeBytes = customFile.length()
-                sourceLabel = "Custom User Cover"
-            } else {
-                val embedded = extractEmbeddedPictureBytes(context, song.contentUri, song.filePath)
-                if (embedded != null && embedded.isNotEmpty()) {
+                if (customFile.exists() && customFile.length() > 0L) {
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(embedded, 0, embedded.size, opts)
+                    runCatching { BitmapFactory.decodeFile(customFile.absolutePath, opts) }
                     width = opts.outWidth.coerceAtLeast(0)
                     height = opts.outHeight.coerceAtLeast(0)
-                    sizeBytes = embedded.size.toLong()
-                    format = opts.outMimeType?.substringAfterLast('/')?.uppercase() ?: "JPEG"
-                    sourceLabel = "Embedded Track Tag"
+                    sizeBytes = customFile.length()
+                    sourceLabel = "Custom User Cover"
                 } else {
-                    width = 512
-                    height = 512
-                    sizeBytes = getCachedFileForTrack(context, song.id, song.dateModifiedSec)
-                        .takeIf { it.exists() }?.length() ?: 0L
-                    format = "Generated"
-                    sourceLabel = "Mika Procedural Signature"
+                    val embedded = extractEmbeddedPictureBytes(context, song.contentUri, song.filePath)
+                    if (embedded != null && embedded.isNotEmpty()) {
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        runCatching { BitmapFactory.decodeByteArray(embedded, 0, embedded.size, opts) }
+                        width = opts.outWidth.coerceAtLeast(0)
+                        height = opts.outHeight.coerceAtLeast(0)
+                        sizeBytes = embedded.size.toLong()
+                        format = opts.outMimeType?.substringAfterLast('/')?.uppercase() ?: "JPEG"
+                        sourceLabel = "Embedded Track Tag"
+                    } else {
+                        width = 512
+                        height = 512
+                        sizeBytes = getCachedFileForTrack(context, song.id, song.dateModifiedSec)
+                            .takeIf { it.exists() }?.length() ?: 0L
+                        format = "Generated"
+                        sourceLabel = "Mika Procedural Signature"
+                    }
                 }
-            }
 
-            val colors = extractBrightArtworkColors(context, song)
-            val domHex = colors?.first?.let { colorToHex(it) } ?: "#3B82F6"
-            val secHex = colors?.second?.let { colorToHex(it) } ?: "#06B6D4"
-            ArtworkDetails(
-                width = width,
-                height = height,
-                format = format,
-                sizeBytes = sizeBytes,
-                sourceLabel = sourceLabel,
-                dominantHex = domHex,
-                secondaryHex = secHex
-            )
+                val colors = runCatching { extractBrightArtworkColors(context, song) }.getOrNull()
+                val domHex = colors?.first?.let { colorToHex(it) } ?: "#3B82F6"
+                val secHex = colors?.second?.let { colorToHex(it) } ?: "#06B6D4"
+                ArtworkDetails(
+                    width = width,
+                    height = height,
+                    format = format,
+                    sizeBytes = sizeBytes,
+                    sourceLabel = sourceLabel,
+                    dominantHex = domHex,
+                    secondaryHex = secHex
+                )
+            }.getOrElse {
+                ArtworkDetails(
+                    width = 512,
+                    height = 512,
+                    format = "JPEG",
+                    sizeBytes = 0L,
+                    sourceLabel = "Track Cover",
+                    dominantHex = "#3B82F6",
+                    secondaryHex = "#06B6D4"
+                )
+            }
         }
 
     private fun colorToHex(color: Color): String {
@@ -871,7 +948,7 @@ class TrackArtworkKeyer : Keyer<TrackArtworkRequest> {
             is Dimension.Pixels -> if (w.px <= 220) "sm" else "lg"
             else -> "lg"
         }
-        return "mika_track_${data.songId}_${data.dateModifiedSec}_${data.tagRevision}_$targetBucket"
+        return "mika_track_${data.resolvedKey()}_${data.dateModifiedSec}_${data.tagRevision}_$targetBucket"
     }
 }
 
@@ -881,10 +958,10 @@ class TrackArtworkFetcher(
     private val targetMaxDim: Int
 ) : Fetcher {
 
-    override suspend fun fetch(): FetchResult {
+    override suspend fun fetch(): FetchResult? {
         val bitmap = withContext(Dispatchers.IO) {
             ArtworkManager.getOrExtractBitmapLocked(context, request, maxDimension = targetMaxDim)
-        } ?: SongFallbackArtworkGenerator.generate(request, targetMaxDim.coerceAtMost(512))
+        } ?: return null
 
         return DrawableResult(
             drawable = bitmap.toDrawable(context.resources),
@@ -900,7 +977,7 @@ class TrackArtworkFetcher(
             imageLoader: ImageLoader
         ): Fetcher {
             val px = (options.size.width as? Dimension.Pixels)?.px ?: 600
-            val targetDim = if (px <= 220) 240 else 600
+            val targetDim = if (px <= 220) 200 else 720
             return TrackArtworkFetcher(context, data, targetDim)
         }
     }
