@@ -17,8 +17,8 @@ android {
     applicationId = "dev.sagor.mika"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "1.0.6 Alpha"
+    versionCode = 7
+    versionName = "1.0.7"
 
     ndk {
       abiFilters += "arm64-v8a"
@@ -164,16 +164,4 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
-}
-
-val exportApkToOutput by tasks.registering(Copy::class) {
-  from(layout.buildDirectory.dir("outputs/apk/debug")) {
-    include("app-debug.apk")
-    rename("app-debug.apk", "MikaPlayer-debug.apk")
-  }
-  into(rootProject.layout.projectDirectory.dir("output"))
-}
-
-afterEvaluate {
-  tasks.findByName("assembleDebug")?.finalizedBy(exportApkToOutput)
 }

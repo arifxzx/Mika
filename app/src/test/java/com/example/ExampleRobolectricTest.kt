@@ -46,8 +46,12 @@ import com.example.model.AppSettings
 import com.example.model.Artist
 import com.example.model.ArtistSortField
 import com.example.model.CollectionType
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.example.model.FolderItem
 import com.example.model.FolderSortField
+import com.example.model.FullPlayerConfig
 import com.example.model.GenreSortField
 import com.example.model.HomeSectionId
 import com.example.model.MainTab
@@ -55,10 +59,13 @@ import com.example.model.MicroMiniPlayerPosition
 import com.example.model.MicroMiniPlayerStyle
 import com.example.model.MiniPlayerConfig
 import com.example.model.MikaFontOption
+import com.example.model.PlayMode
 import com.example.model.PlaybackProgressState
 import com.example.model.PlaybackUiState
 import com.example.model.PlaylistSortField
+import com.example.model.RepeatMode
 import com.example.model.SleepTimerState
+import com.example.model.resolvedPlayMode
 import com.example.model.Song
 import com.example.model.SongTileStyle
 import com.example.model.SortDirection
@@ -648,10 +655,10 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `application id matches dev sagor mika and version is 1_0_6_alpha`() {
+    fun `application id matches dev sagor mika and version is 1_0_7`() {
         assertEquals("dev.sagor.mika", BuildConfig.APPLICATION_ID)
-        assertEquals("1.0.6 Alpha", BuildConfig.VERSION_NAME)
-        assertEquals(6, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.7", BuildConfig.VERSION_NAME)
+        assertEquals(7, BuildConfig.VERSION_CODE)
     }
 
     @Test
@@ -956,9 +963,11 @@ class ExampleRobolectricTest {
     @Test
     fun `customization defaults, widget config, and gesture enums cover all screenshot options`() {
         val defaults = AppSettings()
-        assertTrue(defaults.enableFoldersHierarchy)
+        assertFalse(defaults.enableFoldersHierarchy)
         assertTrue(defaults.skipSingleSubfolder)
         assertFalse(defaults.skipSilence)
+        assertEquals(1.10f, defaults.fullPlayerConfig.artworkScale, 0.001f)
+        assertEquals(44, defaults.fullPlayerConfig.waveformBarCount)
         assertEquals(com.example.model.CrossfadeStyle.DEFAULT, defaults.crossfadeStyle)
         assertEquals(com.example.model.BackgroundEffect.NONE, defaults.backgroundEffect)
         assertEquals(com.example.model.PlayerBackgroundMode.NONE, defaults.playerBackgroundMode)
@@ -2052,7 +2061,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `bundled font options resolve distinct general and heading typography`() {
-        assertEquals(11, MikaFontOption.entries.size)
+        assertEquals(12, MikaFontOption.entries.size)
         val typ = mikaTypography(
             scale = 1.0f,
             generalFont = MikaFontOption.QUICKSAND,
@@ -2061,6 +2070,13 @@ class ExampleRobolectricTest {
         assertNotNull(typ.headlineLarge.fontFamily)
         assertNotNull(typ.bodyMedium.fontFamily)
         assertTrue(typ.headlineLarge.fontFamily != typ.bodyMedium.fontFamily)
+
+        val sourTyp = mikaTypography(
+            scale = 1.0f,
+            generalFont = MikaFontOption.SOUR_GUMMY,
+            headingFont = MikaFontOption.SOUR_GUMMY
+        )
+        assertNotNull(sourTyp.bodyMedium.fontFamily)
     }
 
     @Test
@@ -2115,7 +2131,7 @@ class ExampleRobolectricTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("full_player_repeat").performTouchInput { longClick() }
+        composeTestRule.onNodeWithTag("full_player_play_mode").performTouchInput { longClick() }
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("repeat_popup_menu").assertIsDisplayed()
@@ -2126,6 +2142,8 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithTag("repeat_more_increment").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("repeat_popup_menu").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Repeat for 2 more times", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("repeat_option_more_times").performClick()
         composeTestRule.waitForIdle()
         assertEquals(2, repeatMorePicked)
@@ -2213,7 +2231,7 @@ class ExampleRobolectricTest {
         var savedConfig: MiniPlayerConfig? = null
         composeTestRule.setContent {
             com.example.ui.theme.MikaTheme(settings = AppSettings()) {
-                com.example.ui.screens.PlayerStyleSettingsScreen(
+                com.example.ui.screens.MiniPlayerSettingsScreen(
                     settings = AppSettings(
                         miniPlayerConfig = MiniPlayerConfig(enableMicroMiniPlayer = true)
                     ),
@@ -2222,9 +2240,7 @@ class ExampleRobolectricTest {
                     artworkAccentPair = null,
                     onBack = {},
                     onUpdateMiniPlayerConfig = { savedConfig = it },
-                    onResetMiniPlayerConfig = {},
-                    onUpdateFullPlayerConfig = {},
-                    onResetFullPlayerConfig = {}
+                    onResetMiniPlayerConfig = {}
                 )
             }
         }
@@ -3077,6 +3093,437 @@ class ExampleRobolectricTest {
             .performScrollToNode(hasTestTag("setting_home_section_quick_access"))
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("setting_home_section_quick_access").assertIsDisplayed()
+    }
+
+    @Test
+    fun `track list display options, artwork viewer, invert selection, and split player hub render without crashing`() {
+        val sampleSongs = listOf(
+            sampleHomeSong(1L, "Track One", 10L, "Artist A", 100L, "Album X", 3, 1000L, 1000L, "Chill", 5),
+            sampleHomeSong(2L, "Track Two", 11L, "Artist B", 101L, "Album Y", 1, 500L, 2000L, "Focus", 4)
+        )
+        var invertClicked = false
+        val catalog = com.example.ui.screens.buildSettingsSearchCatalog()
+        assertTrue(catalog.any { it.actionKey == "mini_player" })
+        assertTrue(catalog.any { it.actionKey == "full_player" })
+
+        composeTestRule.setContent {
+            com.example.ui.theme.MikaTheme(
+                settings = AppSettings(
+                    showActualArtworkRatio = true,
+                    showActualArtworkInLists = true,
+                    showLikeButtonInList = true
+                )
+            ) {
+                androidx.compose.foundation.layout.Column {
+                    com.example.ui.components.MikaSelectionTopBar(
+                        selectedCount = 1,
+                        onClearSelection = {},
+                        onSelectAllVisible = {},
+                        onInvertSelection = { invertClicked = true },
+                        onBulkFavorite = {},
+                        onBulkEditTags = {},
+                        onBulkAddToQueue = {},
+                        onBulkAddToPlaylist = {},
+                        onBulkHide = {},
+                        onBulkMoveToTrash = {}
+                    )
+                    com.example.ui.components.SongRow(
+                        song = sampleSongs.first(),
+                        isCurrentTrack = true,
+                        isPlaying = true,
+                        isSelectionMode = false,
+                        isSelected = false,
+                        showLyricsBadge = true,
+                        onClick = {},
+                        onLongClick = {},
+                        onMoreClick = {},
+                        showLikeButton = true
+                    )
+                    com.example.ui.components.FullscreenArtworkViewer(
+                        song = sampleSongs.first(),
+                        onSaveArtwork = {},
+                        onInspectArtworkDetails = { null },
+                        onDismiss = {}
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("selection_invert_button").performClick()
+        assertTrue(invertClicked)
+        composeTestRule.onNodeWithTag("full_player_artwork_viewer").assertIsDisplayed()
+    }
+
+    @Test
+    fun `play mode tap cycles all 4 modes in exact order and updates resolved mode`() {
+        var state = PlaybackUiState(repeatMode = RepeatMode.OFF, shuffleEnabled = false)
+        assertEquals(PlayMode.STOP_ON_LAST_TRACK, state.resolvedPlayMode())
+
+        val step1 = state.resolvedPlayMode().next()
+        assertEquals(PlayMode.REPEAT_ALL_QUEUE, step1)
+        state = state.copy(repeatMode = RepeatMode.ALL, shuffleEnabled = false)
+        assertEquals(PlayMode.REPEAT_ALL_QUEUE, state.resolvedPlayMode())
+
+        val step2 = state.resolvedPlayMode().next()
+        assertEquals(PlayMode.REPEAT_ALL_SHUFFLE, step2)
+        state = state.copy(repeatMode = RepeatMode.ALL, shuffleEnabled = true)
+        assertEquals(PlayMode.REPEAT_ALL_SHUFFLE, state.resolvedPlayMode())
+
+        val step3 = state.resolvedPlayMode().next()
+        assertEquals(PlayMode.REPEAT_CURRENT_TRACK, step3)
+        state = state.copy(repeatMode = RepeatMode.ONE, shuffleEnabled = false)
+        assertEquals(PlayMode.REPEAT_CURRENT_TRACK, state.resolvedPlayMode())
+
+        val step4 = state.resolvedPlayMode().next()
+        assertEquals(PlayMode.STOP_ON_LAST_TRACK, step4)
+    }
+
+    @Test
+    fun `full player quick actions play mode and transport row respect settings`() {
+        val song = sampleHomeSong(
+            id = 881L,
+            title = "Controls Check",
+            artistId = 1L,
+            artist = "Artist",
+            albumId = 2L,
+            album = "Album",
+            playCount = 1,
+            lastPlayedAt = 0L,
+            dateAddedSec = 0L,
+            mood = "",
+            rating = 0
+        )
+        val progressFlow = MutableStateFlow(PlaybackProgressState(positionMs = 45_000L, durationMs = 240_000L))
+        var showSkipChips by mutableStateOf(true)
+        var showPlayMode by mutableStateOf(true)
+        var playbackState by mutableStateOf(PlaybackUiState(currentSong = song, isPlaying = false))
+
+        composeTestRule.setContent {
+            com.example.ui.theme.MikaTheme(settings = AppSettings()) {
+                com.example.ui.screens.FullPlayerScreen(
+                    playbackState = playbackState,
+                    isFavorite = false,
+                    progressFlow = progressFlow,
+                    lyrics = null,
+                    artworkAccentPair = null,
+                    sleepTimerState = SleepTimerState(),
+                    skipIntervalSec = 10,
+                    onMinimize = {},
+                    onDragExpansionDelta = {},
+                    onDragExpansionEnd = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekTo = {},
+                    onSeekRelative = {},
+                    onSetRepeatStopOnLastTrack = {
+                        playbackState = playbackState.copy(repeatMode = RepeatMode.OFF, shuffleEnabled = false)
+                    },
+                    onSetRepeatCurrentTrack = {
+                        playbackState = playbackState.copy(repeatMode = RepeatMode.ONE, shuffleEnabled = false)
+                    },
+                    onSetRepeatAllQueue = { shuffle ->
+                        playbackState = playbackState.copy(repeatMode = RepeatMode.ALL, shuffleEnabled = shuffle)
+                    },
+                    onToggleFavorite = {},
+                    onOpenSpeedPitch = {},
+                    onOpenEqualizer = {},
+                    onOpenQueue = {},
+                    onOpenSleepTimer = {},
+                    onOpenFullLyrics = {},
+                    onImportLyrics = {},
+                    onEditTags = {},
+                    onShowSongInfo = {},
+                    onMoreClick = {},
+                    settings = AppSettings(
+                        fullPlayerConfig = FullPlayerConfig(
+                            showSkipChips = showSkipChips,
+                            showShuffleRepeat = showPlayMode
+                        )
+                    )
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Sleep timer removed from quick actions, Play Mode present, old shuffle/repeat removed from transport row
+        composeTestRule.onNodeWithTag("full_player_quick_sleep").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("full_player_shuffle").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("full_player_repeat").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("full_player_play_mode").assertIsDisplayed()
+
+        // 5 items in Transport Row when showSkipChips = true
+        composeTestRule.onNodeWithTag("full_player_skip_back").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("full_player_prev").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("full_player_play_pause").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("full_player_next").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("full_player_skip_forward").assertIsDisplayed()
+
+        // Tap Play Mode cycles through all 4 modes
+        composeTestRule.onNodeWithTag("full_player_play_mode").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(PlayMode.REPEAT_ALL_QUEUE, playbackState.resolvedPlayMode())
+
+        composeTestRule.onNodeWithTag("full_player_play_mode").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(PlayMode.REPEAT_ALL_SHUFFLE, playbackState.resolvedPlayMode())
+
+        composeTestRule.onNodeWithTag("full_player_play_mode").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(PlayMode.REPEAT_CURRENT_TRACK, playbackState.resolvedPlayMode())
+
+        composeTestRule.onNodeWithTag("full_player_play_mode").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(PlayMode.STOP_ON_LAST_TRACK, playbackState.resolvedPlayMode())
+
+        // Toggling showSkipChips OFF hides Duration buttons, keeping 3 centered transport buttons
+        showSkipChips = false
+        showPlayMode = false
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("full_player_skip_back").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("full_player_skip_forward").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("full_player_play_mode").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("full_player_prev").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("full_player_play_pause").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("full_player_next").assertIsDisplayed()
+
+        // Sleep timer remains accessible in top bar overflow menu
+        composeTestRule.onNodeWithTag("full_player_more_menu").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("menu_sleep_timer").assertIsDisplayed()
+    }
+
+    @Test
+    fun `full player duration and next prev buttons handle tap vs hold without accidental tap after long press`() {
+        val song = sampleHomeSong(
+            id = 882L,
+            title = "Hold Gesture Track",
+            artistId = 1L,
+            artist = "Artist",
+            albumId = 2L,
+            album = "Album",
+            playCount = 1,
+            lastPlayedAt = 0L,
+            dateAddedSec = 0L,
+            mood = "",
+            rating = 0
+        )
+        val progressFlow = MutableStateFlow(PlaybackProgressState(positionMs = 60_000L, durationMs = 240_000L))
+        val seekDeltas = mutableListOf<Long>()
+        var nextTapCount = 0
+        var prevTapCount = 0
+        var ffBeginCount = 0
+        var ffEndCount = 0
+        var rewindBeginCount = 0
+        var rewindStepCount = 0
+        var rewindEndCount = 0
+
+        composeTestRule.setContent {
+            com.example.ui.theme.MikaTheme(settings = AppSettings()) {
+                com.example.ui.screens.FullPlayerScreen(
+                    playbackState = PlaybackUiState(currentSong = song, isPlaying = false),
+                    isFavorite = false,
+                    progressFlow = progressFlow,
+                    lyrics = null,
+                    artworkAccentPair = null,
+                    sleepTimerState = SleepTimerState(),
+                    skipIntervalSec = 10,
+                    onMinimize = {},
+                    onDragExpansionDelta = {},
+                    onDragExpansionEnd = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = { nextTapCount++ },
+                    onSkipPrevious = { prevTapCount++ },
+                    onSeekTo = {},
+                    onSeekRelative = { seekDeltas += it },
+                    onBeginHoldFastForward = { ffBeginCount++ },
+                    onEndHoldFastForward = { ffEndCount++ },
+                    onBeginHoldRewind = { rewindBeginCount++ },
+                    onStepHoldRewind = { rewindStepCount++ },
+                    onEndHoldRewind = { rewindEndCount++ },
+                    onToggleFavorite = {},
+                    onOpenSpeedPitch = {},
+                    onOpenEqualizer = {},
+                    onOpenQueue = {},
+                    onOpenSleepTimer = {},
+                    onOpenFullLyrics = {},
+                    onImportLyrics = {},
+                    onEditTags = {},
+                    onShowSongInfo = {},
+                    onMoreClick = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Tap forward/backward chips seek once by skipIntervalSec (10s)
+        composeTestRule.onNodeWithTag("full_player_skip_forward").performClick()
+        composeTestRule.onNodeWithTag("full_player_skip_back").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(listOf(10_000L, -10_000L), seekDeltas)
+
+        // Hold forward chip produces multiple continuous seeks without triggering 10s tap on release
+        seekDeltas.clear()
+        composeTestRule.onNodeWithTag("full_player_skip_forward").performTouchInput {
+            down(center)
+            advanceEventTime(900L)
+            up()
+        }
+        composeTestRule.waitForIdle()
+        assertTrue("Expected repeated continuous seeks during hold, got $seekDeltas", seekDeltas.size >= 2)
+        assertTrue("Long press must not fire 10s tap seek on release", seekDeltas.none { it == 10_000L })
+
+        // Tap Next / Prev fires tap without hold
+        composeTestRule.onNodeWithTag("full_player_next").performClick()
+        composeTestRule.onNodeWithTag("full_player_prev").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, nextTapCount)
+        assertEquals(1, prevTapCount)
+        assertEquals(0, ffBeginCount)
+        assertEquals(0, rewindBeginCount)
+
+        // Hold Next triggers fast-forward start & end without firing tap on release
+        composeTestRule.onNodeWithTag("full_player_next").performTouchInput {
+            down(center)
+            advanceEventTime(700L)
+            up()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(1, ffBeginCount)
+        assertEquals(1, ffEndCount)
+        assertEquals(1, nextTapCount)
+
+        // Hold Previous triggers rewind start, steps, and end without firing tap on release
+        composeTestRule.onNodeWithTag("full_player_prev").performTouchInput {
+            down(center)
+            advanceEventTime(750L)
+            up()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(1, rewindBeginCount)
+        assertTrue("Expected multiple rewind ticks during hold", rewindStepCount >= 2)
+        assertEquals(1, rewindEndCount)
+        assertEquals(1, prevTapCount)
+    }
+
+    @Test
+    fun `player settings shows renamed Show Play Mode Button label`() {
+        composeTestRule.setContent {
+            com.example.ui.theme.MikaTheme(settings = AppSettings()) {
+                com.example.ui.screens.PlayerSettingsScreen(
+                    settings = AppSettings(),
+                    currentSong = null,
+                    artworkAccentPair = null,
+                    onBack = {},
+                    onUpdateFullPlayerConfig = {},
+                    onResetFullPlayerConfig = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("player_settings_screen")
+            .performScrollToNode(hasText("Show Play Mode Button"))
+        composeTestRule.onNodeWithText("Show Play Mode Button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `player settings clamps waveform seekbar bar count between 40 and 120`() {
+        var config by mutableStateOf(FullPlayerConfig(waveformBarCount = 20))
+        composeTestRule.setContent {
+            com.example.ui.theme.MikaTheme(settings = AppSettings(fullPlayerConfig = config)) {
+                com.example.ui.screens.PlayerSettingsScreen(
+                    settings = AppSettings(fullPlayerConfig = config),
+                    currentSong = null,
+                    artworkAccentPair = null,
+                    onBack = {},
+                    onUpdateFullPlayerConfig = { config = it },
+                    onResetFullPlayerConfig = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("player_settings_screen")
+            .performScrollToNode(hasText("Waveform Seekbar Bar Count"))
+        composeTestRule.onNodeWithText("40 bars").performScrollTo().assertIsDisplayed()
+
+        config = FullPlayerConfig(waveformBarCount = 150)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("120 bars").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `full player progress bar is wider than surrounding rows and has spacing between controls`() {
+        val song = sampleHomeSong(
+            id = 883L,
+            title = "Layout Check",
+            artistId = 1L,
+            artist = "Artist",
+            albumId = 2L,
+            album = "Album",
+            playCount = 1,
+            lastPlayedAt = 0L,
+            dateAddedSec = 0L,
+            mood = "",
+            rating = 0
+        )
+        val progressFlow = MutableStateFlow(PlaybackProgressState(positionMs = 30_000L, durationMs = 200_000L))
+        composeTestRule.setContent {
+            com.example.ui.theme.MikaTheme(settings = AppSettings()) {
+                com.example.ui.screens.FullPlayerScreen(
+                    playbackState = PlaybackUiState(currentSong = song, isPlaying = false),
+                    isFavorite = false,
+                    progressFlow = progressFlow,
+                    lyrics = null,
+                    artworkAccentPair = null,
+                    sleepTimerState = SleepTimerState(),
+                    skipIntervalSec = 10,
+                    onMinimize = {},
+                    onDragExpansionDelta = {},
+                    onDragExpansionEnd = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekTo = {},
+                    onSeekRelative = {},
+                    onToggleFavorite = {},
+                    onOpenSpeedPitch = {},
+                    onOpenEqualizer = {},
+                    onOpenQueue = {},
+                    onOpenSleepTimer = {},
+                    onOpenFullLyrics = {},
+                    onImportLyrics = {},
+                    onEditTags = {},
+                    onShowSongInfo = {},
+                    onMoreClick = {},
+                    settings = AppSettings(
+                        seekBarStyle = com.example.model.SeekBarStyle.WAVEFORM_BARS,
+                        fullPlayerConfig = FullPlayerConfig(waveformBarCount = 120)
+                    )
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val quickBounds = composeTestRule.onNodeWithTag("full_player_quick_actions").fetchSemanticsNode().boundsInRoot
+        val sliderBounds = composeTestRule.onNodeWithTag("full_player_slider").fetchSemanticsNode().boundsInRoot
+        val transportBounds = composeTestRule.onNodeWithTag("full_player_transport_row").fetchSemanticsNode().boundsInRoot
+
+        assertTrue(
+            "Expected progress bar (${sliderBounds.width}) to be wider than transport row (${transportBounds.width})",
+            sliderBounds.width > transportBounds.width
+        )
+        assertTrue(
+            "Expected progress bar (${sliderBounds.width}) to be wider than quick actions (${quickBounds.width})",
+            sliderBounds.width > quickBounds.width
+        )
+        assertTrue(
+            "Expected vertical gap between quick actions (${quickBounds.bottom}) and progress bar (${sliderBounds.top})",
+            sliderBounds.top - quickBounds.bottom >= 10f
+        )
+        assertTrue(
+            "Expected vertical gap between progress bar (${sliderBounds.bottom}) and transport row (${transportBounds.top})",
+            transportBounds.top - sliderBounds.bottom >= 12f
+        )
     }
 
     private fun wrapAtom(type: String, payload: ByteArray): ByteArray {

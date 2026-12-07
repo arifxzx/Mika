@@ -37,6 +37,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -80,13 +81,25 @@ fun LibraryTabsCustomizationSheet(
     val mikaColors = LocalMikaColors.current
     val haptic = LocalHapticFeedback.current
 
-    val orderedTabs = remember(settings.enabledTabs) {
+    val canonicalTabs = remember(settings.enabledTabs) {
         (settings.enabledTabs + MainTab.entries).distinct()
     }
-    val latestEnabledTabs by rememberUpdatedState(settings.enabledTabs)
     var draggingTab by remember { mutableStateOf<MainTab?>(null) }
+    val draftTabs = remember {
+        mutableStateListOf<MainTab>().apply { addAll(canonicalTabs) }
+    }
+    if (draggingTab == null && draftTabs.toList() != canonicalTabs) {
+        draftTabs.clear()
+        draftTabs.addAll(canonicalTabs)
+    }
+    val latestEnabledTabs by rememberUpdatedState(settings.enabledTabs)
+    val latestOnReorderTabs by rememberUpdatedState(onReorderEnabledTabs)
+    val latestOnMoveTab by rememberUpdatedState(onMoveTab)
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var dragStartEnabledIdx by remember { mutableStateOf(-1) }
     var itemHeightPx by remember { mutableFloatStateOf(150f) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val tabSpacingPx = with(density) { 8.dp.toPx() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -202,13 +215,14 @@ fun LibraryTabsCustomizationSheet(
             Spacer(Modifier.height(8.dp))
 
             LazyColumn(
+                userScrollEnabled = draggingTab == null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 400.dp),
                 contentPadding = PaddingValues(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(orderedTabs, key = { _, tab -> tab.name }) { _, tab ->
+                itemsIndexed(draftTabs, key = { _, tab -> tab.name }) { _, tab ->
                     val enabled = tab in settings.enabledTabs
                     val isDefault = settings.defaultTab == tab
                     val isDragging = draggingTab == tab
@@ -219,6 +233,7 @@ fun LibraryTabsCustomizationSheet(
                         tintStrength = if (isDragging) 0.22f else if (isDefault) 0.14f else 0.05f,
                         frostedAlpha = if (enabled) 0.96f else 0.72f,
                         modifier = Modifier
+                            .then(if (!isDragging) Modifier.animateItem() else Modifier)
                             .zIndex(if (isDragging) 1f else 0f)
                             .graphicsLayer {
                                 if (isDragging) {
@@ -308,40 +323,54 @@ fun LibraryTabsCustomizationSheet(
                                                 onDragStart = {
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     draggingTab = tab
+                                                    dragStartEnabledIdx = draftTabs.filter { it in latestEnabledTabs }.indexOf(tab)
                                                     dragOffsetY = 0f
                                                 },
                                                 onDragEnd = {
+                                                    val nextEnabled = draftTabs.filter { it in latestEnabledTabs }
+                                                    val newIdx = nextEnabled.indexOf(tab)
+                                                    val startIdx = dragStartEnabledIdx
                                                     draggingTab = null
+                                                    dragStartEnabledIdx = -1
                                                     dragOffsetY = 0f
+                                                    if (nextEnabled.isNotEmpty() && startIdx >= 0 && newIdx >= 0 && startIdx != newIdx) {
+                                                        latestOnReorderTabs?.invoke(nextEnabled)
+                                                            ?: latestOnMoveTab(tab, newIdx - startIdx)
+                                                    }
                                                 },
                                                 onDragCancel = {
+                                                    val nextEnabled = draftTabs.filter { it in latestEnabledTabs }
+                                                    val newIdx = nextEnabled.indexOf(tab)
+                                                    val startIdx = dragStartEnabledIdx
                                                     draggingTab = null
+                                                    dragStartEnabledIdx = -1
                                                     dragOffsetY = 0f
+                                                    if (nextEnabled.isNotEmpty() && startIdx >= 0 && newIdx >= 0 && startIdx != newIdx) {
+                                                        latestOnReorderTabs?.invoke(nextEnabled)
+                                                            ?: latestOnMoveTab(tab, newIdx - startIdx)
+                                                    }
                                                 },
                                                 onVerticalDrag = { change, dragAmount ->
                                                     change.consume()
                                                     dragOffsetY += dragAmount
-                                                    val step = (itemHeightPx * 0.72f).coerceAtLeast(44f)
-                                                    val list = latestEnabledTabs.toMutableList()
-                                                    val cur = list.indexOf(tab)
-                                                    if (cur >= 0) {
-                                                        if (dragOffsetY > step && cur < list.lastIndex) {
-                                                            if (onReorderEnabledTabs != null) {
-                                                                list.add(cur + 1, list.removeAt(cur))
-                                                                onReorderEnabledTabs(list)
-                                                            } else {
-                                                                onMoveTab(tab, 1)
-                                                            }
-                                                            dragOffsetY -= itemHeightPx
-                                                        } else if (dragOffsetY < -step && cur > 0) {
-                                                            if (onReorderEnabledTabs != null) {
-                                                                list.add(cur - 1, list.removeAt(cur))
-                                                                onReorderEnabledTabs(list)
-                                                            } else {
-                                                                onMoveTab(tab, -1)
-                                                            }
-                                                            dragOffsetY += itemHeightPx
-                                                        }
+                                                    val fullItemPx = (itemHeightPx + tabSpacingPx).coerceAtLeast(48f)
+                                                    val step = (fullItemPx * 0.52f).coerceAtLeast(32f)
+                                                    val maxEnabledIdx = draftTabs.indexOfLast { it in latestEnabledTabs }.coerceAtLeast(0)
+                                                    while (dragOffsetY > step) {
+                                                        val cur = draftTabs.indexOf(tab)
+                                                        if (cur in 0 until maxEnabledIdx) {
+                                                            draftTabs.add(cur + 1, draftTabs.removeAt(cur))
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            dragOffsetY -= fullItemPx
+                                                        } else break
+                                                    }
+                                                    while (dragOffsetY < -step) {
+                                                        val cur = draftTabs.indexOf(tab)
+                                                        if (cur > 0) {
+                                                            draftTabs.add(cur - 1, draftTabs.removeAt(cur))
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            dragOffsetY += fullItemPx
+                                                        } else break
                                                     }
                                                 }
                                             )
@@ -380,16 +409,27 @@ fun BottomNavCustomizationSheet(
     val accent = MaterialTheme.colorScheme.primary
     val haptic = LocalHapticFeedback.current
 
-    val orderedDests = remember(settings.bottomNavOrder) {
+    val canonicalDests = remember(settings.bottomNavOrder) {
         (settings.bottomNavOrder + BottomNavDest.entries).distinct()
     }
-    val latestOrderedDests by rememberUpdatedState(orderedDests)
+    var draggingDest by remember { mutableStateOf<BottomNavDest?>(null) }
+    val draftDests = remember {
+        mutableStateListOf<BottomNavDest>().apply { addAll(canonicalDests) }
+    }
+    if (draggingDest == null && draftDests.toList() != canonicalDests) {
+        draftDests.clear()
+        draftDests.addAll(canonicalDests)
+    }
+    val latestOnReorderDests by rememberUpdatedState(onReorderDests)
+    val latestOnMoveDest by rememberUpdatedState(onMoveDest)
     val visibleCount = remember(settings.hiddenBottomNavItems) {
         BottomNavDest.entries.count { it !in settings.hiddenBottomNavItems }
     }
-    var draggingDest by remember { mutableStateOf<BottomNavDest?>(null) }
+    var dragStartDestIdx by remember { mutableStateOf(-1) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var itemHeightPx by remember { mutableFloatStateOf(148f) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val destSpacingPx = with(density) { 10.dp.toPx() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -402,7 +442,7 @@ fun BottomNavCustomizationSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberScrollState(), enabled = draggingDest == null)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -530,7 +570,7 @@ fun BottomNavCustomizationSheet(
             }
 
             if (settings.bottomNavMode == BottomNavMode.DESTINATIONS) {
-                orderedDests.forEach { dest ->
+                draftDests.forEach { dest ->
                 val isVisible = dest !in settings.hiddenBottomNavItems
                 val canHide = !isVisible || visibleCount > 1
                 val isDragging = draggingDest == dest
@@ -616,40 +656,53 @@ fun BottomNavCustomizationSheet(
                                         onDragStart = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             draggingDest = dest
+                                            dragStartDestIdx = draftDests.indexOf(dest)
                                             dragOffsetY = 0f
                                         },
                                         onDragEnd = {
+                                            val nextList = draftDests.toList()
+                                            val endIdx = nextList.indexOf(dest)
+                                            val startIdx = dragStartDestIdx
                                             draggingDest = null
+                                            dragStartDestIdx = -1
                                             dragOffsetY = 0f
+                                            if (startIdx >= 0 && endIdx >= 0 && startIdx != endIdx) {
+                                                latestOnReorderDests?.invoke(nextList)
+                                                    ?: latestOnMoveDest(dest, endIdx - startIdx)
+                                            }
                                         },
                                         onDragCancel = {
+                                            val nextList = draftDests.toList()
+                                            val endIdx = nextList.indexOf(dest)
+                                            val startIdx = dragStartDestIdx
                                             draggingDest = null
+                                            dragStartDestIdx = -1
                                             dragOffsetY = 0f
+                                            if (startIdx >= 0 && endIdx >= 0 && startIdx != endIdx) {
+                                                latestOnReorderDests?.invoke(nextList)
+                                                    ?: latestOnMoveDest(dest, endIdx - startIdx)
+                                            }
                                         },
                                         onVerticalDrag = { change, dragAmount ->
                                             change.consume()
                                             dragOffsetY += dragAmount
-                                            val step = (itemHeightPx * 0.72f).coerceAtLeast(44f)
-                                            val list = latestOrderedDests.toMutableList()
-                                            val cur = list.indexOf(dest)
-                                            if (cur >= 0) {
-                                                if (dragOffsetY > step && cur < list.lastIndex) {
-                                                    if (onReorderDests != null) {
-                                                        list.add(cur + 1, list.removeAt(cur))
-                                                        onReorderDests(list)
-                                                    } else {
-                                                        onMoveDest(dest, 1)
-                                                    }
-                                                    dragOffsetY -= itemHeightPx
-                                                } else if (dragOffsetY < -step && cur > 0) {
-                                                    if (onReorderDests != null) {
-                                                        list.add(cur - 1, list.removeAt(cur))
-                                                        onReorderDests(list)
-                                                    } else {
-                                                        onMoveDest(dest, -1)
-                                                    }
-                                                    dragOffsetY += itemHeightPx
-                                                }
+                                            val fullItemPx = (itemHeightPx + destSpacingPx).coerceAtLeast(48f)
+                                            val step = (fullItemPx * 0.52f).coerceAtLeast(32f)
+                                            while (dragOffsetY > step) {
+                                                val cur = draftDests.indexOf(dest)
+                                                if (cur in 0 until draftDests.lastIndex) {
+                                                    draftDests.add(cur + 1, draftDests.removeAt(cur))
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    dragOffsetY -= fullItemPx
+                                                } else break
+                                            }
+                                            while (dragOffsetY < -step) {
+                                                val cur = draftDests.indexOf(dest)
+                                                if (cur > 0) {
+                                                    draftDests.add(cur - 1, draftDests.removeAt(cur))
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    dragOffsetY += fullItemPx
+                                                } else break
                                             }
                                         }
                                     )

@@ -120,51 +120,50 @@ fun SongActionsSheet(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 8.dp,
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 400.dp)
+                .fillMaxWidth(0.86f)
+                .widthIn(max = 336.dp)
                 .testTag("song_actions_dialog")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp)
+                    .padding(vertical = 8.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TrackArtwork(
                         song = song,
-                        cornerRadius = 11.dp,
-                        bitmapSizePx = 150,
-                        modifier = Modifier.size(46.dp)
+                        cornerRadius = 10.dp,
+                        bitmapSizePx = 140,
+                        modifier = Modifier.size(40.dp)
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = song.title,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = Formatters.formatArtistAndAlbum(song.artist, song.album),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    MikaTooltipIconButton(
-                        description = "Close dialog",
+                    IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = MikaIcons.Close,
@@ -179,8 +178,8 @@ fun SongActionsSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     SongDialogQuickTile(
                         icon = MikaIcons.PlayBold,
@@ -213,14 +212,14 @@ fun SongActionsSheet(
                 }
 
                 HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                 )
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 320.dp)
+                        .heightIn(max = 276.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
                     if (onRateAndMood != null) {
@@ -310,20 +309,20 @@ private fun SongDialogQuickTile(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = tint.copy(alpha = 0.11f),
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
+            modifier = Modifier.padding(vertical = 7.dp, horizontal = 3.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = tint,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.size(17.dp)
             )
             Text(
                 text = label,
@@ -348,15 +347,15 @@ private fun ActionDialogRow(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+            .padding(horizontal = 15.dp, vertical = 7.5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = tint,
-            modifier = Modifier.size(21.dp)
+            modifier = Modifier.size(19.dp)
         )
         Text(
             text = label,
@@ -431,8 +430,7 @@ fun SongInfoDialog(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    MikaTooltipIconButton(
-                        description = "Close",
+                    IconButton(
                         onClick = onDismiss,
                         modifier = Modifier.size(36.dp)
                     ) {
@@ -1549,4 +1547,229 @@ fun FolderTransferDialog(
         }
     }
 }
+
+@Composable
+fun VideoFolderTransferDialog(
+    videos: List<com.example.model.VideoItem>,
+    availableFolders: List<com.example.media.MediaScanner.DeviceFolderSummary>,
+    initialMoveMode: Boolean,
+    customTreeUri: String?,
+    customTreeLabel: String?,
+    onPickCustomFolder: () -> Unit,
+    onConfirmTransfer: (target: com.example.data.repository.MusicRepository.FolderTransferTarget, move: Boolean, subfolder: String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var moveMode by remember(initialMoveMode) { mutableStateOf(initialMoveMode) }
+    var subfolderName by remember { mutableStateOf("") }
+    var selectedTarget by remember(availableFolders, customTreeUri) {
+        mutableStateOf<com.example.data.repository.MusicRepository.FolderTransferTarget?>(
+            when {
+                !customTreeUri.isNullOrBlank() -> com.example.data.repository.MusicRepository.FolderTransferTarget.SafTree(
+                    treeUri = customTreeUri,
+                    displayName = customTreeLabel?.ifBlank { "Selected Folder" } ?: "Selected Folder"
+                )
+                availableFolders.isNotEmpty() -> com.example.data.repository.MusicRepository.FolderTransferTarget.MediaFolder(
+                    folderPath = availableFolders.first().path,
+                    displayName = availableFolders.first().name
+                )
+                else -> null
+            }
+        )
+    }
+
+    val accent = MaterialTheme.colorScheme.primary
+    val countLabel = if (videos.size == 1) videos.first().title else "${videos.size} videos"
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 420.dp)
+                .testTag("video_folder_transfer_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (moveMode) MikaIcons.FolderMove else MikaIcons.Copy,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (moveMode) "Move Videos to Folder" else "Copy Videos to Folder",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = countLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    MikaTooltipIconButton(
+                        description = "Close video transfer dialog",
+                        onClick = onDismiss,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(MikaIcons.Close, contentDescription = "Close", modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = !moveMode,
+                        onClick = { moveMode = false },
+                        leadingIcon = { Icon(MikaIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Copy", fontWeight = FontWeight.SemiBold) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("video_transfer_mode_copy")
+                    )
+                    FilterChip(
+                        selected = moveMode,
+                        onClick = { moveMode = true },
+                        leadingIcon = { Icon(MikaIcons.FolderMove, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Move", fontWeight = FontWeight.SemiBold) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("video_transfer_mode_move")
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                ) {
+                    LazyColumn(
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (!customTreeUri.isNullOrBlank()) {
+                            item(key = "saf_custom_video_folder") {
+                                val label = customTreeLabel?.ifBlank { "Selected Storage Folder" } ?: "Selected Storage Folder"
+                                val safTarget = com.example.data.repository.MusicRepository.FolderTransferTarget.SafTree(
+                                    treeUri = customTreeUri,
+                                    displayName = label
+                                )
+                                val selected = selectedTarget is com.example.data.repository.MusicRepository.FolderTransferTarget.SafTree &&
+                                    (selectedTarget as com.example.data.repository.MusicRepository.FolderTransferTarget.SafTree).treeUri == customTreeUri
+                                ListItem(
+                                    headlineContent = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold) },
+                                    supportingContent = { Text("Custom device folder", style = MaterialTheme.typography.bodySmall) },
+                                    leadingContent = {
+                                        RadioButton(selected = selected, onClick = { selectedTarget = safTarget })
+                                    },
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                    modifier = Modifier.clickable { selectedTarget = safTarget }
+                                )
+                            }
+                        }
+
+                        items(
+                            items = availableFolders,
+                            key = { it.path }
+                        ) { folder ->
+                            val folderTarget = com.example.data.repository.MusicRepository.FolderTransferTarget.MediaFolder(
+                                folderPath = folder.path,
+                                displayName = folder.name
+                            )
+                            val selected = selectedTarget is com.example.data.repository.MusicRepository.FolderTransferTarget.MediaFolder &&
+                                (selectedTarget as com.example.data.repository.MusicRepository.FolderTransferTarget.MediaFolder).folderPath == folder.path
+                            ListItem(
+                                headlineContent = { Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold) },
+                                supportingContent = { Text(folder.path, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall) },
+                                leadingContent = {
+                                    RadioButton(selected = selected, onClick = { selectedTarget = folderTarget })
+                                },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                modifier = Modifier.clickable { selectedTarget = folderTarget }
+                            )
+                        }
+
+                        if (availableFolders.isEmpty() && customTreeUri.isNullOrBlank()) {
+                            item(key = "no_video_folders_hint") {
+                                Text(
+                                    text = "Pick any storage folder below to choose a destination.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                TextButton(
+                    onClick = onPickCustomFolder,
+                    modifier = Modifier
+                        .align(Alignment.Start)
+                        .testTag("pick_custom_video_transfer_folder")
+                ) {
+                    Icon(MikaIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Choose another device folder", fontWeight = FontWeight.SemiBold)
+                }
+
+                OutlinedTextField(
+                    value = subfolderName,
+                    onValueChange = { subfolderName = it },
+                    label = { Text("New subfolder (optional)") },
+                    placeholder = { Text("e.g. Clips") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("video_transfer_subfolder_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val target = selectedTarget ?: return@Button
+                            onConfirmTransfer(target, moveMode, subfolderName.trim().ifBlank { null })
+                            onDismiss()
+                        },
+                        enabled = selectedTarget != null,
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.testTag("confirm_video_folder_transfer")
+                    ) {
+                        Text(if (moveMode) "Move Here" else "Copy Here", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
 
