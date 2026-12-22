@@ -79,7 +79,7 @@ import dev.sagor.mika.model.VideoSortField
 import dev.sagor.mika.model.isVideoTrack
 import dev.sagor.mika.playback.AudioSpectrumAnalyzer
 import dev.sagor.mika.ui.screens.FoldersScreen
-import dev.sagor.mika.ui.screens.PlaybackAudioAndQueueExtras
+import dev.sagor.mika.ui.screens.settings.sections.PlaybackAudioAndQueueExtras
 import dev.sagor.mika.ui.screens.SearchScreen
 import dev.sagor.mika.ui.viewmodel.FolderBrowserState
 import dev.sagor.mika.ui.viewmodel.SearchResultsState
@@ -126,16 +126,16 @@ class ExampleRobolectricTest {
 
     @Test
     fun `exact navigation tab order is preserved`() {
-        assertEquals(5, MainTab.entries.size)
+        assertEquals(4, MainTab.entries.size)
         assertFalse(MainTab.entries.any { it.name == "HOME" })
         assertFalse(MainTab.entries.any { it.name == "FOLDERS" })
+        assertFalse(MainTab.entries.any { it.name == "PLAYLISTS" })
         assertFalse(MainTab.entries.any { it.name == "FAVORITES" })
         assertFalse(MainTab.entries.any { it.name == "MOST_PLAYED" })
         assertFalse(MainTab.entries.any { it.name == "HISTORY" })
         assertEquals(
             listOf(
                 "Songs",
-                "Playlists",
                 "Albums",
                 "Artists",
                 "Genres"
@@ -427,7 +427,7 @@ class ExampleRobolectricTest {
     fun `app settings defaults include core 4 library tabs, fade out sleep timer, mika backup path, and auto backup Off`() {
         val settings = AppSettings()
         assertEquals(
-            listOf(MainTab.SONGS, MainTab.PLAYLISTS, MainTab.ALBUMS, MainTab.ARTISTS, MainTab.GENRES),
+            listOf(MainTab.SONGS, MainTab.ALBUMS, MainTab.ARTISTS, MainTab.GENRES),
             settings.enabledTabs
         )
         assertEquals(MainTab.SONGS, settings.defaultTab)
@@ -448,7 +448,7 @@ class ExampleRobolectricTest {
         assertEquals(dev.sagor.mika.model.WidgetThemeMode.SYSTEM, settings.widgetConfig.theme)
         assertEquals("Internal Storage/Mika/Backups", settings.backupLocationLabel)
         assertEquals(dev.sagor.mika.model.BottomNavStyle.CAPSULE_DOCK, settings.bottomNavStyle)
-        assertFalse(settings.showBottomNavBar)
+        assertTrue(settings.showBottomNavBar)
         assertFalse(settings.previousButtonReplays)
         assertFalse(settings.showActualArtworkInLists)
         assertEquals(0, settings.minDurationSec)
@@ -482,7 +482,7 @@ class ExampleRobolectricTest {
     @Test
     fun `per-tab sort enums and collection types cover all views`() {
         assertEquals(13, SortField.entries.size)
-        assertEquals(6, PlaylistSortField.entries.size)
+        assertEquals(7, PlaylistSortField.entries.size)
         assertEquals(5, FolderSortField.entries.size)
         assertEquals(5, AlbumSortField.entries.size)
         assertEquals(5, ArtistSortField.entries.size)
@@ -540,7 +540,7 @@ class ExampleRobolectricTest {
                     MainTab.ALBUMS.name,
                     MainTab.SONGS.name,
                     MainTab.GENRES.name,
-                    MainTab.PLAYLISTS.name
+                    "PLAYLISTS"
                 ),
                 defaultTab = MainTab.ALBUMS.name,
                 appIconScale = 1.15f,
@@ -584,7 +584,7 @@ class ExampleRobolectricTest {
         assertEquals(0xFFFF4081L, restoredSettings.customAccentArgb)
         assertTrue(restoredSettings.autoColoring)
         assertEquals(
-            listOf(MainTab.ALBUMS, MainTab.SONGS, MainTab.GENRES, MainTab.PLAYLISTS),
+            listOf(MainTab.ALBUMS, MainTab.SONGS, MainTab.GENRES),
             restoredSettings.enabledTabs
         )
         assertEquals(MainTab.ALBUMS, restoredSettings.defaultTab)
@@ -615,7 +615,7 @@ class ExampleRobolectricTest {
     fun `settings datastore persists custom tab ordering, custom color, and auto coloring`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dataStore = SettingsDataStore(context)
-        val orderedTabs = listOf(MainTab.GENRES, MainTab.SONGS, MainTab.ARTISTS, MainTab.PLAYLISTS)
+        val orderedTabs = listOf(MainTab.GENRES, MainTab.SONGS, MainTab.ARTISTS, MainTab.ALBUMS)
 
         dataStore.updateEnabledTabs(orderedTabs)
         dataStore.updateDefaultTab(MainTab.GENRES)
@@ -638,28 +638,27 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `seek bar styles cover all 6 presets without tick ruler and with distinct labels`() {
+    fun `seek bar styles cover all 5 presets without tick ruler or live flow bars and with distinct labels`() {
         val styles = dev.sagor.mika.model.SeekBarStyle.entries
-        assertEquals(6, styles.size)
+        assertEquals(5, styles.size)
         assertEquals(
             setOf(
                 "SLEEK_CAPSULE",
                 "WAVEFORM_BARS",
                 "REAL_WAVEFORM",
-                "LIVE_FLOW_WAVEFORM",
                 "WAVY_PULSE",
                 "MINIMAL_GLOW"
             ),
             styles.map { it.name }.toSet()
         )
-        assertEquals(6, styles.map { it.label }.toSet().size)
+        assertEquals(5, styles.map { it.label }.toSet().size)
     }
 
     @Test
-    fun `application id matches dev sagor mika and version is 1_0_7`() {
+    fun `application id matches dev sagor mika and version is 1_0_8`() {
         assertEquals("dev.sagor.mika", BuildConfig.APPLICATION_ID)
-        assertEquals("1.0.7", BuildConfig.VERSION_NAME)
-        assertEquals(7, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.8", BuildConfig.VERSION_NAME)
+        assertEquals(8, BuildConfig.VERSION_CODE)
     }
 
     @Test
@@ -780,7 +779,11 @@ class ExampleRobolectricTest {
                 MikaDatabase.MIGRATION_8_9,
                 MikaDatabase.MIGRATION_9_10,
                 MikaDatabase.MIGRATION_10_11,
-                MikaDatabase.MIGRATION_11_12
+                MikaDatabase.MIGRATION_11_12,
+                MikaDatabase.MIGRATION_12_13,
+                MikaDatabase.MIGRATION_13_14,
+                MikaDatabase.MIGRATION_14_15,
+                MikaDatabase.MIGRATION_15_16
             )
             .allowMainThreadQueries()
             .build()
@@ -890,12 +893,12 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `bottom navigation destinations cover Home Folders Library Playlists and Videos`() {
+    fun `bottom navigation destinations cover Home Folders Library Playlists Videos and YouTube`() {
         assertEquals(
-            listOf("HOME", "FOLDERS", "LIBRARY", "PLAYLISTS", "VIDEOS"),
+            listOf("HOME", "FOLDERS", "LIBRARY", "PLAYLISTS", "VIDEOS", "YOUTUBE"),
             dev.sagor.mika.model.BottomNavDest.entries.map { it.name }
         )
-        assertFalse(AppSettings().showBottomNavBar)
+        assertTrue(AppSettings().showBottomNavBar)
     }
 
     @Test
@@ -1308,7 +1311,11 @@ class ExampleRobolectricTest {
                 MikaDatabase.MIGRATION_8_9,
                 MikaDatabase.MIGRATION_9_10,
                 MikaDatabase.MIGRATION_10_11,
-                MikaDatabase.MIGRATION_11_12
+                MikaDatabase.MIGRATION_11_12,
+                MikaDatabase.MIGRATION_12_13,
+                MikaDatabase.MIGRATION_13_14,
+                MikaDatabase.MIGRATION_14_15,
+                MikaDatabase.MIGRATION_15_16
             )
             .allowMainThreadQueries()
             .build()
@@ -1497,7 +1504,7 @@ class ExampleRobolectricTest {
         assertEquals(dev.sagor.mika.model.GradientStyle.AURORA_DUAL, fresh.gradientStyle)
         assertEquals(dev.sagor.mika.model.PlaybackIconStyle.BROKEN, fresh.playbackIconStyle)
         assertEquals(dev.sagor.mika.model.PlayerBackgroundMode.NONE, fresh.playerBackgroundMode)
-        assertFalse(fresh.showBottomNavBar)
+        assertTrue(fresh.showBottomNavBar)
         assertEquals(dev.sagor.mika.model.TabTapAction.SCROLL_TOP, fresh.tabTapAction)
         assertEquals(dev.sagor.mika.model.TabLongPressAction.CUSTOMIZE_TABS, fresh.tabLongPressAction)
         assertFalse(fresh.previousButtonReplays)
@@ -1579,28 +1586,28 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `app icon presets include Boy Girl Black Blue Mi and Headphone without Custom and bottom nav library tabs default cleanly`() = runBlocking {
+    fun `app icon presets include Boy Girl Black Mi and Headphone without Blue or Custom and bottom nav library tabs default cleanly`() = runBlocking {
         assertEquals("Mika Boy", dev.sagor.mika.model.AppIconPreset.BOY.label)
         assertEquals("Mika Girl", dev.sagor.mika.model.AppIconPreset.GIRL.label)
         assertEquals("Mika Dark", dev.sagor.mika.model.AppIconPreset.BLACK.label)
-        assertEquals("Sky Blue", dev.sagor.mika.model.AppIconPreset.BLUE.label)
         assertEquals("Ice Line", dev.sagor.mika.model.AppIconPreset.MI.label)
         assertEquals("Mika Violet", dev.sagor.mika.model.AppIconPreset.HEADPHONE_M.label)
-        assertEquals(6, dev.sagor.mika.model.AppIconPreset.entries.size)
+        assertEquals(5, dev.sagor.mika.model.AppIconPreset.entries.size)
+        assertFalse(dev.sagor.mika.model.AppIconPreset.entries.any { it.name == "BLUE" })
 
         val defaults = AppSettings()
         assertEquals(dev.sagor.mika.model.BottomNavMode.DESTINATIONS, defaults.bottomNavMode)
-        assertFalse(defaults.hideTopLibraryTabs)
-        assertFalse(defaults.showBottomNavBar)
+        assertTrue(defaults.hideTopLibraryTabs)
+        assertTrue(defaults.showBottomNavBar)
 
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dataStore = SettingsDataStore(context)
         dataStore.updateBottomNavMode(dev.sagor.mika.model.BottomNavMode.LIBRARY_TABS)
-        dataStore.updateHideTopLibraryTabs(true)
+        dataStore.updateHideTopLibraryTabs(false)
 
         val saved = dataStore.settingsFlow.first()
         assertEquals(dev.sagor.mika.model.BottomNavMode.LIBRARY_TABS, saved.bottomNavMode)
-        assertTrue(saved.hideTopLibraryTabs)
+        assertFalse(saved.hideTopLibraryTabs)
     }
 
     @Test
@@ -1718,7 +1725,7 @@ class ExampleRobolectricTest {
         assertEquals(dev.sagor.mika.model.LibraryTabStyle.PILLS, defaults.libraryTabStyle)
         assertEquals(dev.sagor.mika.model.PlayingTrackHighlightStyle.AURORA_GLOW, defaults.playingTrackHighlightStyle)
         assertEquals(dev.sagor.mika.model.StatsSectionId.entries.size, defaults.statsSectionOrder.size)
-        assertTrue(defaults.hiddenStatsSections.isEmpty())
+        assertEquals(dev.sagor.mika.model.defaultHiddenStatsSections, defaults.hiddenStatsSections)
 
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dataStore = SettingsDataStore(context)
@@ -1776,7 +1783,7 @@ class ExampleRobolectricTest {
     fun `settings hub uses dedicated search button leading to search page and category highlight`() {
         composeTestRule.setContent {
             dev.sagor.mika.ui.theme.MikaTheme(settings = AppSettings()) {
-                dev.sagor.mika.ui.screens.SettingsScreen(
+                dev.sagor.mika.ui.screens.settings.SettingsScreen(
                     settings = AppSettings(),
                     cacheSizeBytes = 0L,
                     isScanning = false,
@@ -1897,7 +1904,7 @@ class ExampleRobolectricTest {
 
         composeTestRule.setContent {
             dev.sagor.mika.ui.theme.MikaTheme(settings = AppSettings()) {
-                dev.sagor.mika.ui.screens.SettingsScreen(
+                dev.sagor.mika.ui.screens.settings.SettingsScreen(
                     settings = AppSettings(),
                     cacheSizeBytes = 0L,
                     isScanning = false,
@@ -2164,7 +2171,7 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("repeat_more_increment").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("repeat_popup_menu").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Repeat for 2 more times", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Repeat 2×", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("repeat_option_more_times").performClick()
         composeTestRule.waitForIdle()
         assertEquals(2, repeatMorePicked)
@@ -2913,20 +2920,15 @@ class ExampleRobolectricTest {
         assertTrue(dev.sagor.mika.cache.PerTrackArtworkCache.writeBitmapForTrack(context, keyB, bmp))
         bmp.recycle()
 
-        val fullA = dev.sagor.mika.cache.PerTrackArtworkCache.fullArtworkFileIfExists(context, keyA)
         val thumbA = dev.sagor.mika.cache.PerTrackArtworkCache.thumbArtworkFileIfExists(context, keyA)
-        val fullB = dev.sagor.mika.cache.PerTrackArtworkCache.fullArtworkFileIfExists(context, keyB)
         val thumbB = dev.sagor.mika.cache.PerTrackArtworkCache.thumbArtworkFileIfExists(context, keyB)
-        assertNotNull(fullA)
         assertNotNull(thumbA)
-        assertNotNull(fullB)
         assertNotNull(thumbB)
-        assertTrue(fullA!!.absolutePath != fullB!!.absolutePath)
         assertTrue(thumbA!!.absolutePath != thumbB!!.absolutePath)
-        assertTrue(dev.sagor.mika.cache.PerTrackArtworkCache.fullDir(context).listFiles()?.none { it.name.endsWith(".tmp") } == true)
+        assertFalse(java.io.File(dev.sagor.mika.cache.CacheStorage.baseDir(context), "artwork_full").exists())
+        assertTrue(dev.sagor.mika.cache.PerTrackArtworkCache.thumbDir(context).listFiles()?.none { it.name.endsWith(".tmp") } == true)
 
         // Song without artwork must NOT create any placeholder files on disk
-        assertNull(dev.sagor.mika.cache.PerTrackArtworkCache.fullArtworkFileIfExists(context, keyNoArt))
         assertNull(dev.sagor.mika.cache.PerTrackArtworkCache.thumbArtworkFileIfExists(context, keyNoArt))
 
         // Cache version mismatch wipes stale files and resets Room extraction flags
@@ -2961,7 +2963,7 @@ class ExampleRobolectricTest {
             dev.sagor.mika.cache.PerTrackArtworkCache.CURRENT_CACHE_VERSION.toString(),
             dev.sagor.mika.cache.PerTrackArtworkCache.versionFile(context).readText().trim()
         )
-        assertNull(dev.sagor.mika.cache.PerTrackArtworkCache.fullArtworkFileIfExists(context, keyA))
+        assertNull(dev.sagor.mika.cache.PerTrackArtworkCache.thumbArtworkFileIfExists(context, keyA))
         val needing = dao.getTracksNeedingExtraction(10)
         assertEquals(1, needing.size)
         assertEquals(keyA, needing.first().trackKey)
@@ -2970,9 +2972,8 @@ class ExampleRobolectricTest {
         val bmp2 = android.graphics.Bitmap.createBitmap(100, 100, android.graphics.Bitmap.Config.ARGB_8888)
         assertTrue(dev.sagor.mika.cache.PerTrackArtworkCache.writeBitmapForTrack(context, keyA, bmp2))
         bmp2.recycle()
-        assertNotNull(dev.sagor.mika.cache.PerTrackArtworkCache.fullArtworkFileIfExists(context, keyA))
+        assertNotNull(dev.sagor.mika.cache.PerTrackArtworkCache.thumbArtworkFileIfExists(context, keyA))
         dev.sagor.mika.cache.PerTrackArtworkCache.deleteTrackArtwork(context, keyA)
-        assertNull(dev.sagor.mika.cache.PerTrackArtworkCache.fullArtworkFileIfExists(context, keyA))
         assertNull(dev.sagor.mika.cache.PerTrackArtworkCache.thumbArtworkFileIfExists(context, keyA))
 
         db.close()
@@ -3031,7 +3032,7 @@ class ExampleRobolectricTest {
 
         composeTestRule.setContent {
             dev.sagor.mika.ui.theme.MikaTheme(settings = AppSettings()) {
-                dev.sagor.mika.ui.screens.SettingsScreen(
+                dev.sagor.mika.ui.screens.settings.SettingsScreen(
                     settings = AppSettings(),
                     cacheSizeBytes = 0L,
                     isScanning = false,
@@ -3081,7 +3082,7 @@ class ExampleRobolectricTest {
     fun `appearance reorderable home sections start collapsed and expand on click`() {
         composeTestRule.setContent {
             dev.sagor.mika.ui.theme.MikaTheme(settings = AppSettings()) {
-                dev.sagor.mika.ui.screens.SettingsScreen(
+                dev.sagor.mika.ui.screens.settings.SettingsScreen(
                     settings = AppSettings(),
                     cacheSizeBytes = 0L,
                     isScanning = false,
@@ -3613,11 +3614,8 @@ class ExampleRobolectricTest {
             assertTrue(customIcon.exists())
             assertTrue(customBg.exists())
 
-            // Verify PerTrackArtworkCache paths point to external files dir & missing cache_version.txt resets DB flags
-            assertTrue(
-                dev.sagor.mika.cache.PerTrackArtworkCache.fullDir(context).absolutePath
-                    .startsWith(extDir.absolutePath)
-            )
+            // Verify PerTrackArtworkCache thumbDir points to external files dir & no artwork_full directory is created
+            assertFalse(java.io.File(dev.sagor.mika.cache.CacheStorage.baseDir(context), "artwork_full").exists())
             assertTrue(
                 dev.sagor.mika.cache.PerTrackArtworkCache.thumbDir(context).absolutePath
                     .startsWith(extDir.absolutePath)
@@ -3883,7 +3881,7 @@ class ExampleRobolectricTest {
                   "accentColorId": "rose_coral",
                   "enabledTabs": [],
                   "defaultTab": "GENRES",
-                  "hiddenBottomNavItems": ["HOME", "FOLDERS", "LIBRARY", "PLAYLISTS", "VIDEOS"],
+                  "hiddenBottomNavItems": ["HOME", "FOLDERS", "LIBRARY", "PLAYLISTS", "VIDEOS", "YOUTUBE"],
                   "homeSectionOrder": [],
                   "hiddenHomeSections": ["QUICK_ACCESS", "MIXES", "RECENT_LISTENS", "RECENTLY_ADDED", "RANDOM_SONGS", "UNPLAYED_SONGS", "MOST_PLAYED", "TOP_ARTISTS", "TOP_ALBUMS", "MOOD_MIXES", "RATED_TRACKS", "PLAYLISTS", "FAVORITES", "VIDEOS"],
                   "fontScale": 99.0,
@@ -4032,7 +4030,14 @@ class ExampleRobolectricTest {
         v10Db.close()
 
         val roomDb = Room.databaseBuilder(context, MikaDatabase::class.java, dbName)
-            .addMigrations(MikaDatabase.MIGRATION_10_11, MikaDatabase.MIGRATION_11_12)
+            .addMigrations(
+                MikaDatabase.MIGRATION_10_11,
+                MikaDatabase.MIGRATION_11_12,
+                MikaDatabase.MIGRATION_12_13,
+                MikaDatabase.MIGRATION_13_14,
+                MikaDatabase.MIGRATION_14_15,
+                MikaDatabase.MIGRATION_15_16
+            )
             .allowMainThreadQueries()
             .build()
         try {
@@ -4363,7 +4368,7 @@ class ExampleRobolectricTest {
         var clearedClicked = false
         composeTestRule.setContent {
             dev.sagor.mika.ui.theme.MikaTheme(settings = AppSettings()) {
-                dev.sagor.mika.ui.screens.SettingsScreen(
+                dev.sagor.mika.ui.screens.settings.SettingsScreen(
                     settings = AppSettings(),
                     cacheSizeBytes = breakdown.totalBytes,
                     cacheBreakdown = breakdown,
@@ -4409,7 +4414,7 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("cache_viewer_card").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("cache_viewer_total").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cache_viewer_total").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("cache_row_artwork").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("cache_row_video_thumbs").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("cache_row_waveforms").performScrollTo().assertIsDisplayed()
@@ -4443,7 +4448,7 @@ class ExampleRobolectricTest {
             .performScrollToNode(hasTestTag("customizer_bnav_drag_playlists"))
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("customizer_bnav_drag_playlists").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("Playlist").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Playlists").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -4605,7 +4610,13 @@ class ExampleRobolectricTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("full_player_quick_eq").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("full_player_quick_sleep_timer").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("full_player_quick_speed").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("full_player_quick_sound_control").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("full_player_quick_lyrics_toggle").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("full_player_favorite").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("full_player_more_menu").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("menu_sleep_timer").assertIsDisplayed().performClick()
         composeTestRule.mainClock.advanceTimeBy(450L)
         composeTestRule.waitForIdle()
         assertTrue(sleepClicked)
@@ -4731,23 +4742,302 @@ class ExampleRobolectricTest {
         )
         composeTestRule.setContent {
             dev.sagor.mika.ui.theme.MikaTheme(settings = AppSettings()) {
-                dev.sagor.mika.ui.screens.AnalyticsStatisticsScreen(
+                dev.sagor.mika.ui.screens.StatisticsScreen(
+                    stats = dev.sagor.mika.model.LibraryStats(),
+                    rawSongs = listOf(sampleSong),
                     analytics = analytics,
                     onBack = {},
-                    onOpenClassicStatistics = {},
-                    onPlaySong = {}
+                    onPlaySong = { _, _ -> },
+                    onPlayTopMix = {},
+                    onOpenGenres = {},
+                    onOpenGenre = {},
+                    onOpenBackup = {},
+                    onOpenTrash = {}
                 )
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("listening_analytics_screen")
+        composeTestRule.onNodeWithTag("statistics_screen")
             .performScrollToNode(hasText("Listening Leaderboard"))
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("analytics_tab_genres").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("listening_analytics_screen")
+        composeTestRule.onNodeWithTag("statistics_screen")
             .performScrollToNode(hasText("Synthwave"))
         composeTestRule.onNodeWithText("Synthwave").assertIsDisplayed()
+    }
+
+    @Test
+    fun `redesigned settings hub renders all 17 entries in exact two-group order and dynamic subtitles`() {
+        composeTestRule.setContent {
+            dev.sagor.mika.ui.theme.MikaTheme(settings = AppSettings()) {
+                dev.sagor.mika.ui.screens.settings.SettingsScreen(
+                    settings = AppSettings(),
+                    cacheSizeBytes = 2L * 1024L * 1024L,
+                    cacheBreakdown = dev.sagor.mika.model.CacheBreakdown(artworkBytes = 2L * 1024L * 1024L),
+                    isCacheLoading = false,
+                    isScanning = false,
+                    songCount = 10,
+                    trashedCount = 0,
+                    availableFolders = emptyList(),
+                    onBack = {},
+                    onSetThemeMode = {},
+                    onSetAccentColor = {},
+                    onSetCustomAccentColor = {},
+                    onSetAutoColoring = {},
+                    onSetFontScale = {},
+                    onSetGradientStyle = {},
+                    onSetGradientTargets = { _, _, _ -> },
+                    onToggleTabEnabled = {},
+                    onMoveTab = { _, _ -> },
+                    onSetDefaultTab = {},
+                    onRefreshFolders = {},
+                    onToggleExcludedFolder = {},
+                    onClearExcludedFolders = {},
+                    onSetMinDurationSec = {},
+                    onSetMinFileSizeKb = {},
+                    onRescanLibrary = {},
+                    onSetShowLyricsBadges = {},
+                    onSetGapless = {},
+                    onSetCrossfade = {},
+                    onSetSkipInterval = {},
+                    onSetRememberLastPosition = {},
+                    onSetAllowSimultaneousPlayback = {},
+                    onClearArtworkCache = {},
+                    onClearPlaybackHistory = {},
+                    onClearSearchHistory = {},
+                    onOpenStatistics = {},
+                    onOpenTrash = {},
+                    onOpenBackup = {},
+                    onOpenAbout = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val expectedTags = listOf(
+            "settings_cat_theme" to "Theme",
+            "settings_cat_appearance" to "Appearance",
+            "settings_cat_navigation" to "Navigation",
+            "settings_hub_player" to "Player",
+            "settings_hub_mini_player" to "Mini Player",
+            "settings_cat_notification" to "Notification",
+            "settings_cat_gestures" to "Gestures",
+            "settings_cat_playback" to "Audio",
+            "settings_cat_video" to "Video",
+            "settings_hub_youtube" to "YouTube",
+            "settings_cat_library" to "Library",
+            "settings_hub_widget" to "Widget",
+            "settings_cat_storage" to "Storage",
+            "settings_hub_backup" to "Backup",
+            "settings_hub_stats" to "Statistics",
+            "settings_cat_advanced" to "Advanced",
+            "settings_hub_about" to "About"
+        )
+        assertEquals(17, expectedTags.size)
+
+        val registry = dev.sagor.mika.ui.screens.settings.buildSettingsHubRegistry(
+            settings = AppSettings(),
+            cacheSizeBytes = 2L * 1024L * 1024L,
+            cacheBreakdown = dev.sagor.mika.model.CacheBreakdown(artworkBytes = 2L * 1024L * 1024L),
+            isCacheLoading = false
+        )
+        assertEquals(
+            listOf("Theme", "Appearance", "Navigation", "Player", "Mini Player", "Notification", "Gestures", "Audio", "Video", "YouTube", "Library"),
+            registry.mainGroup.map { it.title }
+        )
+        assertEquals(
+            listOf("Widget", "Storage", "Backup", "Statistics", "Advanced", "About"),
+            registry.systemGroup.map { it.title }
+        )
+
+        expectedTags.forEach { (tag, label) ->
+            composeTestRule.onNodeWithTag("settings_hub_list").performScrollToNode(hasTestTag(tag))
+            composeTestRule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
+            composeTestRule.onNodeWithText(label, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        }
+        composeTestRule.onNodeWithTag("settings_hub_listening_analytics").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("settings_hub_list").performScrollToNode(hasTestTag("settings_hub_divider"))
+        composeTestRule.onNodeWithTag("settings_hub_divider").assertExists()
+        composeTestRule.onNodeWithText("Cache Viewer").assertDoesNotExist()
+    }
+
+    @Test
+    fun `notification settings persists style and toggles and opens from settings hub`(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dataStore = SettingsDataStore(context)
+        dataStore.updateNotificationStyle(dev.sagor.mika.model.NotificationStyle.COMPACT)
+        dataStore.updateNotificationLockScreenControls(false)
+        dataStore.updateNotificationShowArtwork(false)
+        dataStore.updateNotificationButtons(showPrevious = false, showPlayPause = true, showNext = false, showFavorite = false, showClose = true)
+
+        val saved = dataStore.settingsFlow.first()
+        assertEquals(dev.sagor.mika.model.NotificationStyle.COMPACT, saved.notificationStyle)
+        assertFalse(saved.showNotificationControlsOnLockScreen)
+        assertFalse(saved.showNotificationArtwork)
+        assertFalse(saved.notificationShowPrevious)
+        assertTrue(saved.notificationShowPlayPause)
+        assertFalse(saved.notificationShowNext)
+        assertFalse(saved.notificationShowFavorite)
+        assertTrue(saved.notificationShowClose)
+
+        var selectedStyle: dev.sagor.mika.model.NotificationStyle? = null
+        composeTestRule.setContent {
+            dev.sagor.mika.ui.theme.MikaTheme(settings = saved) {
+                dev.sagor.mika.ui.screens.settings.SettingsScreen(
+                    settings = saved,
+                    cacheSizeBytes = 0L,
+                    isScanning = false,
+                    songCount = 5,
+                    trashedCount = 0,
+                    availableFolders = emptyList(),
+                    initialCategoryName = "NOTIFICATION",
+                    onBack = {},
+                    onSetThemeMode = {},
+                    onSetAccentColor = {},
+                    onSetCustomAccentColor = {},
+                    onSetAutoColoring = {},
+                    onSetFontScale = {},
+                    onSetGradientStyle = {},
+                    onSetGradientTargets = { _, _, _ -> },
+                    onToggleTabEnabled = {},
+                    onMoveTab = { _, _ -> },
+                    onSetDefaultTab = {},
+                    onRefreshFolders = {},
+                    onToggleExcludedFolder = {},
+                    onClearExcludedFolders = {},
+                    onSetMinDurationSec = {},
+                    onSetMinFileSizeKb = {},
+                    onRescanLibrary = {},
+                    onSetShowLyricsBadges = {},
+                    onSetGapless = {},
+                    onSetCrossfade = {},
+                    onSetSkipInterval = {},
+                    onSetRememberLastPosition = {},
+                    onSetAllowSimultaneousPlayback = {},
+                    onClearArtworkCache = {},
+                    onClearPlaybackHistory = {},
+                    onClearSearchHistory = {},
+                    onOpenStatistics = {},
+                    onOpenTrash = {},
+                    onOpenBackup = {},
+                    onOpenAbout = {},
+                    onSetNotificationStyle = { selectedStyle = it }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("notification_style_minimal").assertIsDisplayed().performClick()
+        assertEquals(dev.sagor.mika.model.NotificationStyle.MINIMAL, selectedStyle)
+        composeTestRule.onNodeWithTag("settings_category_detail")
+            .performScrollToNode(hasTestTag("notification_btn_close_switch"))
+        composeTestRule.onNodeWithTag("notification_btn_close_switch").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `advanced settings triggers appearance reset while datastore preserves audio and navigation settings`(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dataStore = SettingsDataStore(context)
+        dataStore.updateThemeMode(dev.sagor.mika.model.ThemeMode.LIGHT)
+        dataStore.updateCornerRadiusDp(20)
+        dataStore.updateSkipInterval(25)
+        dataStore.updateMinDurationSec(45)
+
+        dataStore.resetAppearanceSettings()
+        val afterAppearanceReset = dataStore.settingsFlow.first()
+        assertEquals(AppSettings().themeMode, afterAppearanceReset.themeMode)
+        assertEquals(AppSettings().cornerRadiusDp, afterAppearanceReset.cornerRadiusDp)
+        assertEquals(25, afterAppearanceReset.skipIntervalSec)
+        assertEquals(45, afterAppearanceReset.minDurationSec)
+
+        dev.sagor.mika.util.MikaLogManager.log("TEST", "Diagnostics breadcrumb verified")
+        var appearanceResetTriggered = false
+        composeTestRule.setContent {
+            dev.sagor.mika.ui.theme.MikaTheme(settings = afterAppearanceReset) {
+                dev.sagor.mika.ui.screens.settings.SettingsScreen(
+                    settings = afterAppearanceReset,
+                    cacheSizeBytes = 0L,
+                    isScanning = false,
+                    songCount = 5,
+                    trashedCount = 0,
+                    availableFolders = emptyList(),
+                    initialCategoryName = "ADVANCED",
+                    onBack = {},
+                    onSetThemeMode = {},
+                    onSetAccentColor = {},
+                    onSetCustomAccentColor = {},
+                    onSetAutoColoring = {},
+                    onSetFontScale = {},
+                    onSetGradientStyle = {},
+                    onSetGradientTargets = { _, _, _ -> },
+                    onToggleTabEnabled = {},
+                    onMoveTab = { _, _ -> },
+                    onSetDefaultTab = {},
+                    onRefreshFolders = {},
+                    onToggleExcludedFolder = {},
+                    onClearExcludedFolders = {},
+                    onSetMinDurationSec = {},
+                    onSetMinFileSizeKb = {},
+                    onRescanLibrary = {},
+                    onSetShowLyricsBadges = {},
+                    onSetGapless = {},
+                    onSetCrossfade = {},
+                    onSetSkipInterval = {},
+                    onSetRememberLastPosition = {},
+                    onSetAllowSimultaneousPlayback = {},
+                    onClearArtworkCache = {},
+                    onClearPlaybackHistory = {},
+                    onClearSearchHistory = {},
+                    onOpenStatistics = {},
+                    onOpenTrash = {},
+                    onOpenBackup = {},
+                    onOpenAbout = {},
+                    onResetAppearanceSettings = { appearanceResetTriggered = true }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("advanced_reset_appearance_row").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_confirm_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("confirm_clear_action_button").performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(appearanceResetTriggered)
+
+        composeTestRule.onNodeWithTag("advanced_diagnostics_row").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("diagnostics_log_dialog").assertIsDisplayed()
+    }
+
+    @Test
+    fun `legacy backup payload drops PLAYLISTS tab cleanly and falls back to SONGS`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, MikaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dataStore = SettingsDataStore(context)
+        val payload = dev.sagor.mika.data.backup.MikaBackupPayload(
+            settings = dev.sagor.mika.data.backup.BackupSettingsDto(
+                enabledTabs = listOf("PLAYLISTS", MainTab.GENRES.name),
+                defaultTab = "PLAYLISTS"
+            )
+        )
+        BackupManager.restorePayload(payload, db.mikaDao(), dataStore)
+        val restored = dataStore.settingsFlow.first()
+        assertEquals(listOf(MainTab.GENRES), restored.enabledTabs)
+        assertEquals(MainTab.GENRES, restored.defaultTab)
+
+        val onlyPlaylistsPayload = dev.sagor.mika.data.backup.MikaBackupPayload(
+            settings = dev.sagor.mika.data.backup.BackupSettingsDto(
+                enabledTabs = listOf("PLAYLISTS"),
+                defaultTab = "PLAYLISTS"
+            )
+        )
+        BackupManager.restorePayload(onlyPlaylistsPayload, db.mikaDao(), dataStore)
+        val restoredDefault = dataStore.settingsFlow.first()
+        assertEquals(MainTab.entries, restoredDefault.enabledTabs)
+        assertEquals(MainTab.SONGS, restoredDefault.defaultTab)
+        db.close()
     }
 
     private fun wrapAtom(type: String, payload: ByteArray): ByteArray {

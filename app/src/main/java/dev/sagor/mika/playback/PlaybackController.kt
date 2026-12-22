@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
+import android.util.Log
 import android.view.SurfaceView
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
@@ -140,6 +141,34 @@ class PlaybackController(
     init {
         scope.launch {
             repository.settingsFlow.collect { cachedSettings = it }
+        }
+        scope.launch {
+            repository.repeatModeFlow.collect { mode ->
+                if (_playbackState.value.remainingTrackRepeats > 0 && mode == RepeatMode.ONE) {
+                    return@collect
+                }
+                val player = mediaController
+                val playerRepeat = player?.repeatMode?.toDomainRepeat()
+                if (_playbackState.value.repeatMode != mode || (playerRepeat != null && playerRepeat != mode)) {
+                    player?.let { p ->
+                        val target = mode.toMedia3Repeat()
+                        if (p.repeatMode != target) {
+                            p.repeatMode = target
+                        }
+                    }
+                    _playbackState.value = _playbackState.value.copy(
+                        repeatMode = mode,
+                        remainingTrackRepeats = 0
+                    )
+                    MikaMusicWidgetProvider.requestWidgetUpdate(context)
+                }
+            }
+        }
+    }
+
+    private fun persistRepeatModeAsync(mode: RepeatMode) {
+        scope.launch(Dispatchers.IO + NonCancellable) {
+            repository.updateRepeatMode(mode)
         }
     }
 
@@ -594,6 +623,7 @@ class PlaybackController(
                     _playbackState.value = _playbackState.value.copy(remainingTrackRepeats = 0)
                 }
                 syncCurrentItemFromPlayer()
+                prefetchAdjacentArtwork()
                 val newSong = _playbackState.value.currentSong
                 activeTrackedSong = newSong
                 val isInitialAutoResume = (
@@ -643,7 +673,11 @@ class PlaybackController(
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
-                _playbackState.value = _playbackState.value.copy(repeatMode = repeatMode.toDomainRepeat())
+                val domain = repeatMode.toDomainRepeat()
+                _playbackState.value = _playbackState.value.copy(repeatMode = domain)
+                if (_playbackState.value.remainingTrackRepeats == 0) {
+                    persistRepeatModeAsync(domain)
+                }
                 MikaMusicWidgetProvider.requestWidgetUpdate(context)
             }
 
@@ -680,20 +714,56 @@ class PlaybackController(
         }
     }
 
+    fun attachedVideoSurfaceCount(): Int = if (attachedVideoSurfaceView != null) 1 else 0
+
+    fun logAttachedVideoSurfaceCount(event: String) {
+        val sv = attachedVideoSurfaceView
+        val desc = sv?.let { "SurfaceView@${System.identityHashCode(it)}" } ?: "none"
+        val msg = "$event | attachedSurfaces=${attachedVideoSurfaceCount()} | surface=$desc"
+        Log.d("VideoSurface", msg)
+        MikaLogManager.log("VideoSurface", msg)
+    }
+
+    fun clearVideoSurface(reason: String) {
+        val prev = attachedVideoSurfaceView
+        if (prev != null) {
+            mediaController?.let { controller ->
+                runCatching { controller.clearVideoSurfaceView(prev) }
+                runCatching { controller.clearVideoSurface() }
+            }
+            attachedVideoSurfaceView = null
+        }
+        logAttachedVideoSurfaceCount("shared:$reason")
+    }
+
     fun attachVideoSurfaceView(surfaceView: SurfaceView) {
+        if (attachedVideoSurfaceView === surfaceView) {
+            return
+        }
+        val prev = attachedVideoSurfaceView
+        if (prev != null) {
+            mediaController?.let { controller ->
+                runCatching { controller.clearVideoSurfaceView(prev) }
+            }
+            attachedVideoSurfaceView = null
+        }
         attachedVideoSurfaceView = surfaceView
         mediaController?.let { controller ->
             runCatching { controller.setVideoSurfaceView(surfaceView) }
         }
+        logAttachedVideoSurfaceCount("shared:attachVideoSurfaceView")
     }
 
     fun detachVideoSurfaceView(surfaceView: SurfaceView) {
-        if (attachedVideoSurfaceView === surfaceView) {
-            mediaController?.let { controller ->
-                runCatching { controller.clearVideoSurfaceView(surfaceView) }
-            }
-            attachedVideoSurfaceView = null
+        if (attachedVideoSurfaceView !== surfaceView) {
+            return
         }
+        mediaController?.let { controller ->
+            runCatching { controller.clearVideoSurfaceView(surfaceView) }
+            runCatching { controller.clearVideoSurface() }
+        }
+        attachedVideoSurfaceView = null
+        logAttachedVideoSurfaceCount("shared:detachVideoSurfaceView")
     }
 
     private fun restoreSavedPlaybackIfEmpty() {
@@ -849,19 +919,85 @@ class PlaybackController(
         val list = if (contextList.isEmpty()) listOf(song) else contextList
         val startIndex = list.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
         isIsolatedQueueMode = false
-        if (activeController() == null) {
+        val player = activeController()
+        if (player == null) {
             pendingQueueRequest = PendingQueueRequest(list, startIndex, shuffle = false, playlistId = playlistId, isolated = false)
             connect()
             return
         }
         saveOutgoingActiveTrackPosition()
-        scope.launch {
-            if (playlistId != null) {
-                repository.markPlaylistPlayed(playlistId)
+
+        // Fast path: reuse persistent ExoPlayer playlist & skip rebuilding MediaItems / bitmap decoding
+        val sameQueue = player.mediaItemCount == list.size &&
+            queueSongs.size == list.size &&
+            queueSongs.indices.all { queueSongs[it].id == list[it].id }
+        if (sameQueue && startIndex in queueSongs.indices) {
+            val startSong = queueSongs[startIndex]
+            val cachedResumePos = if (startSong.isVideoTrack() || startSong.meetsPositionMemoryThreshold(cachedSettings)) {
+                trackPositionCache[startSong.id] ?: 0L
+            } else {
+                0L
             }
-            val startSong = list.getOrNull(startIndex)
-            val startPos = if (startSong != null) resolveSavedTrackPosition(startSong) else 0L
-            setQueueInternal(list, startIndex, startPos, playWhenReady = true, isolated = false)
+            lastAutoResumedMediaId = startSong.id.toString()
+            activeTrackedSong = startSong
+            activeTrackedPosMs = cachedResumePos
+            pendingTargetSongId = startSong.id
+            pendingTargetDeadlineElapsedMs = android.os.SystemClock.elapsedRealtime() + 2500L
+            _playbackState.value = _playbackState.value.copy(
+                currentIndex = startIndex,
+                currentSong = startSong,
+                remainingTrackRepeats = 0,
+                errorMessage = null,
+                isIsolatedQueue = false
+            )
+            _playbackProgress.value = PlaybackProgressState(
+                positionMs = cachedResumePos,
+                durationMs = startSong.durationMs
+            )
+            player.volume = targetPlayerVolume()
+            player.seekTo(startIndex, cachedResumePos)
+            onBeforeAudioPlay?.invoke()
+            player.play()
+            prefetchAdjacentArtwork()
+            scope.launch(Dispatchers.IO) {
+                if (cachedResumePos == 0L && (startSong.isVideoTrack() || startSong.meetsPositionMemoryThreshold(cachedSettings))) {
+                    val dbPos = resolveSavedTrackPosition(startSong, cachedSettings)
+                    if (dbPos > 0L && _playbackState.value.currentSong?.id == startSong.id) {
+                        withContext(Dispatchers.Main) {
+                            player.seekTo(startIndex, dbPos)
+                        }
+                    }
+                }
+                if (playlistId != null) {
+                    repository.markPlaylistPlayed(playlistId)
+                }
+                persistCurrentSnapshot(cachedResumePos)
+            }
+            return
+        }
+
+        // Start playback immediately without waiting for DB or artwork decode
+        val startSong = list.getOrNull(startIndex)
+        val cachedResumePos = if (startSong != null && (startSong.isVideoTrack() || startSong.meetsPositionMemoryThreshold(cachedSettings))) {
+            trackPositionCache[startSong.id] ?: 0L
+        } else {
+            0L
+        }
+        scope.launch {
+            setQueueInternal(list, startIndex, startPositionMs = cachedResumePos, playWhenReady = true, isolated = false)
+            if (startSong != null && cachedResumePos == 0L && (startSong.isVideoTrack() || startSong.meetsPositionMemoryThreshold(cachedSettings))) {
+                launch(Dispatchers.IO) {
+                    val dbPos = resolveSavedTrackPosition(startSong, cachedSettings)
+                    if (dbPos > 0L && _playbackState.value.currentSong?.id == startSong.id) {
+                        withContext(Dispatchers.Main) {
+                            activeController()?.seekTo(startIndex, dbPos)
+                        }
+                    }
+                }
+            }
+            if (playlistId != null) {
+                launch(Dispatchers.IO) { repository.markPlaylistPlayed(playlistId) }
+            }
         }
     }
 
@@ -876,14 +1012,12 @@ class PlaybackController(
         }
         saveOutgoingActiveTrackPosition()
         scope.launch {
-            if (playlistId != null) {
-                repository.markPlaylistPlayed(playlistId)
-            }
             player.shuffleModeEnabled = shuffle
             val safeIndex = if (shuffle) songs.indices.random() else startIndex.coerceIn(0, songs.lastIndex)
-            val startSong = songs.getOrNull(safeIndex)
-            val startPos = if (startSong != null) resolveSavedTrackPosition(startSong) else 0L
-            setQueueInternal(songs, safeIndex, startPos, playWhenReady = true, isolated = false)
+            setQueueInternal(songs, safeIndex, startPositionMs = 0L, playWhenReady = true, isolated = false)
+            if (playlistId != null) {
+                launch(Dispatchers.IO) { repository.markPlaylistPlayed(playlistId) }
+            }
         }
     }
 
@@ -929,18 +1063,12 @@ class PlaybackController(
         activeTrackedSong = startSong
         activeTrackedPosMs = startPositionMs
 
-        // Pre-cache artwork for the starting track and batch-list cached files once on IO
-        val (startArtworkBytes, cachedFileNames) = withContext(Dispatchers.IO) {
-            val bytes = startSong?.let { extractJpegBytes(it) }
-            val names = dev.sagor.mika.cache.PerTrackArtworkCache.thumbDir(context).list()?.toHashSet().orEmpty()
-            bytes to names
-        }
-
+        // Build MediaItems without blocking playback start on JPEG decoding or full directory listing
         val mediaItems = withContext(Dispatchers.Default) {
             songs.mapIndexed { idx, s ->
                 s.toMediaItem(
-                    artworkBytes = if (idx == startIndex) startArtworkBytes else null,
-                    cachedFileNames = cachedFileNames
+                    artworkBytes = null,
+                    cachedFileNames = if (idx == startIndex) null else emptySet()
                 )
             }
         }
@@ -988,29 +1116,57 @@ class PlaybackController(
             pendingTargetSongId = null
             pendingTargetDeadlineElapsedMs = 0L
         }
+        prefetchAdjacentArtwork()
+        // Persist queue and restore metadata/artwork asynchronously after playback starts
         if (!isolated) {
-            persistCurrentSnapshot(startPositionMs)
-            withContext(Dispatchers.IO) {
+            scope.launch(Dispatchers.IO) {
+                persistCurrentSnapshot(startPositionMs)
                 repository.savePlaybackQueue(songs.map { it.id })
             }
         }
     }
 
+    private fun prefetchAdjacentArtwork() {
+        val player = mediaController ?: return
+        val currentIdx = player.currentMediaItemIndex
+        val adjacent = listOfNotNull(
+            queueSongs.getOrNull(currentIdx - 1),
+            queueSongs.getOrNull(currentIdx + 1)
+        )
+        if (adjacent.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            val loader = ArtworkManager.buildImageLoader(context)
+            adjacent.forEach { song ->
+                if (!song.isVideoTrack()) {
+                    runCatching {
+                        val req = ArtworkManager.buildSongArtworkRequest(
+                            context = context,
+                            song = song,
+                            targetDim = dev.sagor.mika.cache.PerTrackArtworkCache.FULL_MAX_DIM_PX,
+                            groupByAlbum = false,
+                            crossfade = false
+                        )
+                        loader.enqueue(req)
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun extractJpegBytes(song: Song): ByteArray? {
-        val maxInlineIpcBytes = 160_000
-        val trackKey = song.resolvedTrackKey()
-        val cachedWebp = if (song.isVideoTrack()) {
-            dev.sagor.mika.media.VideoScanner.getValidCachedThumbnailFile(context, song.contentUri)
-        } else {
-            dev.sagor.mika.cache.PerTrackArtworkCache.thumbArtworkFileIfExists(context, trackKey)
-                ?: dev.sagor.mika.cache.PerTrackArtworkCache.fullArtworkFileIfExists(context, trackKey)
+        val maxInlineIpcBytes = 240_000
+        if (song.isVideoTrack()) {
+            val cachedWebp = dev.sagor.mika.media.VideoScanner.getValidCachedThumbnailFile(context, song.contentUri)
+            if (cachedWebp != null && cachedWebp.length() in 1L..maxInlineIpcBytes.toLong()) {
+                val direct = runCatching { cachedWebp.readBytes() }.getOrNull()
+                if (direct != null && direct.isNotEmpty()) return direct
+            }
         }
-        if (cachedWebp != null && cachedWebp.length() in 1L..maxInlineIpcBytes.toLong()) {
-            val direct = runCatching { cachedWebp.readBytes() }.getOrNull()
-            if (direct != null && direct.isNotEmpty()) return direct
-        }
-        val bitmap = ArtworkManager.getOrExtractBitmap(context, song, maxDimension = 256)
-            ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        val bitmap = ArtworkManager.getOrExtractBitmap(
+            context = context,
+            song = song,
+            maxDimension = if (song.isVideoTrack()) 256 else 512
+        )?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
             ?: return null
         val stream = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.JPEG, 82, stream)
@@ -1053,17 +1209,25 @@ class PlaybackController(
     }
 
     fun playNext(song: Song) {
+        playNextSongs(listOf(song))
+    }
+
+    fun playNextSongs(songs: List<Song>) {
+        if (songs.isEmpty()) return
         val player = mediaController ?: return
         if (queueSongs.isEmpty() || player.mediaItemCount == 0) {
-            playSong(song)
+            playQueue(songs)
             return
         }
         scope.launch {
-            val mediaItem = withContext(Dispatchers.IO) { song.toMediaItem(artworkBytes = null) }
+            val items = withContext(Dispatchers.IO) {
+                val names = ArtworkManager.cacheDir(context).list()?.toHashSet().orEmpty()
+                songs.map { it.toMediaItem(artworkBytes = null, cachedFileNames = names) }
+            }
             val activePlayer = mediaController ?: return@launch
             val insertIdx = (activePlayer.currentMediaItemIndex + 1).coerceIn(0, queueSongs.size)
-            queueSongs.add(insertIdx, song)
-            activePlayer.addMediaItem(insertIdx, mediaItem)
+            queueSongs.addAll(insertIdx, songs)
+            activePlayer.addMediaItems(insertIdx, items)
             syncQueueSnapshot()
         }
     }
@@ -1532,18 +1696,12 @@ class PlaybackController(
     }
 
     fun cycleRepeatMode() {
-        val player = mediaController ?: return
         val next = when (_playbackState.value.repeatMode) {
             RepeatMode.OFF -> RepeatMode.ALL
             RepeatMode.ALL -> RepeatMode.ONE
             RepeatMode.ONE -> RepeatMode.OFF
         }
-        player.repeatMode = next.toMedia3Repeat()
-        _playbackState.value = _playbackState.value.copy(
-            repeatMode = next,
-            remainingTrackRepeats = 0
-        )
-        persistCurrentSnapshot()
+        setRepeatMode(next)
     }
 
     fun cyclePlayMode(): PlayMode {
@@ -1559,14 +1717,16 @@ class PlaybackController(
 
     fun setRepeatMode(mode: RepeatMode) {
         val player = mediaController
-        if (player != null) {
-            player.repeatMode = mode.toMedia3Repeat()
-            persistCurrentSnapshot()
-        }
         _playbackState.value = _playbackState.value.copy(
             repeatMode = mode,
             remainingTrackRepeats = 0
         )
+        persistRepeatModeAsync(mode)
+        if (player != null) {
+            player.repeatMode = mode.toMedia3Repeat()
+            persistCurrentSnapshot()
+        }
+        MikaMusicWidgetProvider.requestWidgetUpdate(context)
     }
 
     fun setRepeatStopOnLastTrack() {
@@ -1576,6 +1736,7 @@ class PlaybackController(
             shuffleEnabled = false,
             remainingTrackRepeats = 0
         )
+        persistRepeatModeAsync(RepeatMode.OFF)
         if (player != null) {
             player.repeatMode = Player.REPEAT_MODE_OFF
             player.shuffleModeEnabled = false
@@ -1591,6 +1752,7 @@ class PlaybackController(
             shuffleEnabled = false,
             remainingTrackRepeats = 0
         )
+        persistRepeatModeAsync(RepeatMode.ONE)
         if (player != null) {
             player.repeatMode = Player.REPEAT_MODE_ONE
             player.shuffleModeEnabled = false
@@ -1620,6 +1782,7 @@ class PlaybackController(
             shuffleEnabled = shuffle,
             remainingTrackRepeats = 0
         )
+        persistRepeatModeAsync(RepeatMode.ALL)
         if (player != null) {
             player.repeatMode = Player.REPEAT_MODE_ALL
             player.shuffleModeEnabled = shuffle

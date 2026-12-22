@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import coil.imageLoader
 import dev.sagor.mika.MikaApplication
 import dev.sagor.mika.cache.MediaStoreContentObserver
 import dev.sagor.mika.cache.PerTrackArtworkCache
@@ -50,21 +51,31 @@ import dev.sagor.mika.model.GenreSortField
 import dev.sagor.mika.model.GradientStyle
 import dev.sagor.mika.model.HomeSectionId
 import dev.sagor.mika.model.KillPlayerOnDismissMode
+import dev.sagor.mika.model.AudioBookmark
+import dev.sagor.mika.model.LibraryFabAction
 import dev.sagor.mika.model.LibraryStats
 import dev.sagor.mika.model.LibraryTabStyle
 import dev.sagor.mika.model.ListeningAnalyticsData
 import dev.sagor.mika.model.LyricsData
 import dev.sagor.mika.model.MainTab
 import dev.sagor.mika.model.MikaFontOption
+import dev.sagor.mika.model.NotificationActionButton
+import dev.sagor.mika.model.NotificationStyle
 import dev.sagor.mika.model.NotificationTapAction
+import dev.sagor.mika.model.PipContentMode
 import dev.sagor.mika.model.PlaybackIconStyle
 import dev.sagor.mika.model.PlaybackProgressState
 import dev.sagor.mika.model.PlaybackUiState
 import dev.sagor.mika.model.PlayerBackgroundMode
 import dev.sagor.mika.model.PlayingTrackHighlightStyle
 import dev.sagor.mika.model.Playlist
+import dev.sagor.mika.model.SubpageHeaderStyle
 import dev.sagor.mika.model.PlaylistSortField
 import dev.sagor.mika.model.SleepTimerState
+import dev.sagor.mika.model.SmartPlaylist
+import dev.sagor.mika.model.SmartPlaylistPreview
+import dev.sagor.mika.model.SmartPlaylistWithSongs
+import dev.sagor.mika.model.newSmartId
 import dev.sagor.mika.model.TrashedVideoRecord
 import dev.sagor.mika.model.Song
 import dev.sagor.mika.model.SongTileStyle
@@ -85,15 +96,18 @@ import dev.sagor.mika.model.VideoTrackOption
 import androidx.media3.common.text.Cue
 import dev.sagor.mika.model.WidgetConfig
 import dev.sagor.mika.model.computeTrackKey
+import dev.sagor.mika.model.toLibrarySong
 import dev.sagor.mika.playback.AudioSpectrumAnalyzer
 import dev.sagor.mika.util.AppIconManager
 import dev.sagor.mika.widget.MikaMusicWidgetProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -121,13 +135,14 @@ data class SearchResultsState(
     val albumArtists: List<Artist> = emptyList(),
     val albums: List<Album> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
+    val smartPlaylists: List<SmartPlaylistWithSongs> = emptyList(),
     val folders: List<FolderItem> = emptyList(),
     val videos: List<VideoItem> = emptyList(),
     val genres: List<GenreItem> = emptyList()
 ) {
     val isEmpty: Boolean
         get() = songs.isEmpty() && artists.isEmpty() && albumArtists.isEmpty() && albums.isEmpty() &&
-            playlists.isEmpty() && folders.isEmpty() && videos.isEmpty() && genres.isEmpty()
+            playlists.isEmpty() && smartPlaylists.isEmpty() && folders.isEmpty() && videos.isEmpty() && genres.isEmpty()
 }
 
 data class FolderBrowserState(
@@ -140,6 +155,12 @@ data class FolderBrowserState(
 data class PendingBackupPreview(
     val payload: MikaBackupPayload,
     val sourceLabel: String
+)
+
+data class SnackbarUndoEvent(
+    val message: String,
+    val actionLabel: String = "UNDO",
+    val onUndo: () -> Unit
 )
 
 data class SystemTrashRequest(
@@ -172,6 +193,39 @@ private data class FolderBrowserPrefs(
     val pinnedFolders: Set<String>
 )
 
+sealed interface UnifiedPlaylistEntry {
+    val name: String
+    val songCount: Int
+    val totalDurationMs: Long
+    val createdAt: Long
+    val updatedAt: Long
+    val lastPlayedAt: Long
+
+    data class Normal(val playlist: Playlist) : UnifiedPlaylistEntry {
+        override val name: String get() = playlist.name
+        override val songCount: Int get() = playlist.songCount
+        override val totalDurationMs: Long get() = playlist.totalDurationMs
+        override val createdAt: Long get() = playlist.createdAt
+        override val updatedAt: Long get() = playlist.updatedAt
+        override val lastPlayedAt: Long get() = playlist.lastPlayedAt
+    }
+
+    data class Smart(val item: SmartPlaylistWithSongs) : UnifiedPlaylistEntry {
+        override val name: String get() = item.smartPlaylist.name
+        override val songCount: Int get() = item.songs.size
+        override val totalDurationMs: Long get() = item.totalDurationMs
+        override val createdAt: Long get() = item.smartPlaylist.createdAt
+        override val updatedAt: Long get() = item.smartPlaylist.updatedAt
+        override val lastPlayedAt: Long get() = item.smartPlaylist.lastPlayedAt
+    }
+}
+
+data class SmartPlaylistScopeOptions(
+    val folders: List<Pair<String, String>> = emptyList(),
+    val albums: List<String> = emptyList(),
+    val artists: List<String> = emptyList()
+)
+
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class MikaViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -186,6 +240,9 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hasAudioPermission = MutableStateFlow(MediaScanner.hasAudioPermission(application))
     val hasAudioPermission: StateFlow<Boolean> = _hasAudioPermission.asStateFlow()
+
+    private val _hasVideoPermission = MutableStateFlow(MediaScanner.hasVideoPermission(application))
+    val hasVideoPermission: StateFlow<Boolean> = _hasVideoPermission.asStateFlow()
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -226,8 +283,14 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
     private val _cacheBreakdown = MutableStateFlow(CacheBreakdown())
     val cacheBreakdown: StateFlow<CacheBreakdown> = _cacheBreakdown.asStateFlow()
 
+    private val _isCacheLoading = MutableStateFlow(false)
+    val isCacheLoading: StateFlow<Boolean> = _isCacheLoading.asStateFlow()
+
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _undoSnackbarEvents = MutableSharedFlow<SnackbarUndoEvent>(extraBufferCapacity = 4)
+    val undoSnackbarEvents: SharedFlow<SnackbarUndoEvent> = _undoSnackbarEvents.asSharedFlow()
 
     private val _openFullPlayerRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val openFullPlayerRequests: SharedFlow<Unit> = _openFullPlayerRequests.asSharedFlow()
@@ -263,9 +326,48 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
 
     private var debouncedScanJob: Job? = null
     private var hasAppliedInitialDefaultTab = false
+    private val firstFrameRenderedSignal = CompletableDeferred<Unit>()
+    private val _deferredStartupCompleted = MutableStateFlow(false)
+    val deferredStartupCompleted: StateFlow<Boolean> = _deferredStartupCompleted.asStateFlow()
+
+    data class PendingTagWriteRequest(
+        val songIds: List<Long>,
+        val title: String?,
+        val artist: String?,
+        val album: String?,
+        val genre: String?,
+        val year: Int?,
+        val trackNumber: Int?,
+        val artworkUri: Uri?,
+        val clearArtwork: Boolean,
+        val preserveDateModified: Boolean,
+        val mood: String?,
+        val rating: Int?,
+        val uris: List<Uri>,
+        val recoverable: android.app.RecoverableSecurityException?
+    )
+
+    private val _pendingTagWriteRequest = MutableStateFlow<PendingTagWriteRequest?>(null)
+    val pendingTagWriteRequest: StateFlow<PendingTagWriteRequest?> = _pendingTagWriteRequest.asStateFlow()
+
+    private val _legacyCustomCoversCount = MutableStateFlow(0)
+    val legacyCustomCoversCount: StateFlow<Int> = _legacyCustomCoversCount.asStateFlow()
+
+    private val _legacyCustomCoversFailed = MutableStateFlow<List<java.io.File>>(emptyList())
+    val legacyCustomCoversFailed: StateFlow<List<java.io.File>> = _legacyCustomCoversFailed.asStateFlow()
+
+    private val _liveSoundControl = MutableStateFlow<SoundControlSettings?>(null)
+    private var liveSoundControlSyncJob: Job? = null
 
     val settings: StateFlow<AppSettings> = repository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+
+    val audioBookmarks: StateFlow<List<AudioBookmark>> = repository.settingsDataStore.audioBookmarksFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeSoundControl: StateFlow<SoundControlSettings> = combine(settings, _liveSoundControl) { s, live ->
+        live ?: s.soundControl
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, SoundControlSettings())
 
     val playbackState: StateFlow<PlaybackUiState> = playbackController.playbackState
     val playbackProgress: StateFlow<PlaybackProgressState> = playbackController.playbackProgress
@@ -508,6 +610,55 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val smartPlaylists: StateFlow<List<SmartPlaylistWithSongs>> = combine(
+        repository.smartPlaylistsWithSongsFlow,
+        playlistSortPrefs
+    ) { list, (sortField, sortDir) ->
+        sortSmartPlaylists(list, sortField, sortDir)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val unifiedPlaylists: StateFlow<List<UnifiedPlaylistEntry>> = combine(
+        playlists,
+        repository.smartPlaylistsWithSongsFlow,
+        playlistSortPrefs
+    ) { normalList, smartList, (sortField, sortDir) ->
+        val combined = normalList.map { UnifiedPlaylistEntry.Normal(it) } +
+            smartList.map { UnifiedPlaylistEntry.Smart(it) }
+        sortUnifiedPlaylists(combined, sortField, sortDir)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allPlaylistNamesLowercase: StateFlow<Set<String>> = combine(
+        playlists,
+        repository.smartPlaylistsFlow
+    ) { normalList, smartList ->
+        val set = HashSet<String>(normalList.size + smartList.size)
+        normalList.forEach { set.add(it.name.trim().lowercase()) }
+        smartList.forEach { set.add(it.name.trim().lowercase()) }
+        set
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val smartScopeOptions: StateFlow<SmartPlaylistScopeOptions> = libraryStructuralSongs
+        .map { songList ->
+            val folders = songList
+                .filter { it.folderPath.isNotBlank() }
+                .distinctBy { it.folderPath.lowercase() }
+                .map { it.folderPath to it.folderName.ifBlank { File(it.folderPath).name.ifBlank { it.folderPath } } }
+                .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.second })
+            val albums = songList.map { it.album.trim() }.filter { it.isNotBlank() }.distinct()
+                .sortedWith(String.CASE_INSENSITIVE_ORDER)
+            val artists = songList.map { it.artist.trim() }.filter { it.isNotBlank() }.distinct()
+                .sortedWith(String.CASE_INSENSITIVE_ORDER)
+            SmartPlaylistScopeOptions(folders = folders, albums = albums, artists = artists)
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SmartPlaylistScopeOptions())
+
     val libraryStats: StateFlow<LibraryStats> = combine(
         libraryStructuralSongs,
         playlists,
@@ -712,18 +863,20 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         libraryStructuralSongs,
         artists,
         albums,
-        combine(playlists, allFolders, genres, _rawVideos) { pl, fo, ge, vi ->
-            listOf(pl, fo, ge, vi)
+        combine(playlists, smartPlaylists, allFolders, genres, _rawVideos) { pl, spl, fo, ge, vi ->
+            listOf(pl, spl, fo, ge, vi)
         }
     ) { query, songs, artistList, albumList, packed ->
         @Suppress("UNCHECKED_CAST")
         val playlistList = packed[0] as List<Playlist>
         @Suppress("UNCHECKED_CAST")
-        val folderList = packed[1] as List<FolderItem>
+        val smartPlaylistList = packed[1] as List<SmartPlaylistWithSongs>
         @Suppress("UNCHECKED_CAST")
-        val genreList = packed[2] as List<GenreItem>
+        val folderList = packed[2] as List<FolderItem>
         @Suppress("UNCHECKED_CAST")
-        val videoList = packed[3] as List<VideoItem>
+        val genreList = packed[3] as List<GenreItem>
+        @Suppress("UNCHECKED_CAST")
+        val videoList = packed[4] as List<VideoItem>
         val q = query.trim()
         if (q.isEmpty()) {
             SearchResultsState()
@@ -763,6 +916,9 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
             val matchedPlaylists = playlistList.filter { it.name.contains(q, ignoreCase = true) }
+            val matchedSmartPlaylists = smartPlaylistList.filter {
+                it.smartPlaylist.name.contains(q, ignoreCase = true)
+            }
             val matchedFolders = folderList.filter {
                 it.path.contains(q, ignoreCase = true) || it.name.contains(q, ignoreCase = true)
             }
@@ -777,6 +933,7 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
                 albumArtists = matchedAlbumArtists,
                 albums = matchedAlbums,
                 playlists = matchedPlaylists,
+                smartPlaylists = matchedSmartPlaylists,
                 folders = matchedFolders,
                 videos = matchedVideos,
                 genres = matchedGenres
@@ -786,12 +943,20 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SearchResultsState())
 
+    fun onFirstFrameRendered() {
+        dev.sagor.mika.util.MikaStartupProfiler.markFirstFrameDrawn()
+        firstFrameRenderedSignal.complete(Unit)
+    }
+
     init {
         playbackController.connect()
         viewModelScope.launch {
             val initial = repository.settingsFlow.first()
+            _videoSortField.value = initial.videoSortField
+            _videoSortDirection.value = initial.videoSortDirection
             ArtworkManager.groupByAlbumEnabled = initial.groupArtworkByAlbum && !initial.showActualArtworkInLists
-            refreshTrash()
+            ArtworkManager.artworkCacheEnabled = initial.enableArtworkCache
+            ArtworkManager.uniqueArtworkHashEnabled = initial.uniqueArtworkHash
             if (!hasAppliedInitialDefaultTab) {
                 hasAppliedInitialDefaultTab = true
                 val startTab = if (initial.defaultTab in initial.enabledTabs) {
@@ -801,23 +966,54 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _selectedTab.value = startTab
             }
+
+            // Kick off cached state refresh, MediaStore scan, folders, and videos immediately in parallel
+            // without waiting on the first Compose frame so cold launch populates fast.
+            launch(Dispatchers.IO) { refreshTrash() }
             val runAudioStartupScan = initial.autoScanOnStartup && initial.autoScanAudio
             val runVideoStartupScan = initial.autoScanOnStartup && initial.autoScanVideo
             dev.sagor.mika.util.MikaLogManager.log(
                 "Scanner",
-                "Startup check: autoScanOnStartup=${initial.autoScanOnStartup}, audio=$runAudioStartupScan, video=$runVideoStartupScan"
+                "Startup check (parallel): autoScanOnStartup=${initial.autoScanOnStartup}, audio=$runAudioStartupScan, video=$runVideoStartupScan"
             )
             if (runAudioStartupScan &&
                 (_hasAudioPermission.value || initial.includedFolderUris.isNotEmpty())
             ) {
-                rescanLibrary()
+                launch { rescanLibrary() }
             }
             if (_hasAudioPermission.value || initial.includedFolderUris.isNotEmpty()) {
-                refreshDeviceFolders()
+                launch(Dispatchers.IO) { refreshDeviceFolders() }
             }
             if (runVideoStartupScan) {
-                refreshVideos()
+                launch(Dispatchers.IO) {
+                    refreshVideos(deepScan = false)
+                }
             }
+            launch(Dispatchers.IO) {
+                runCatching { repository.ensureMissingSongStatsBackfilled() }
+                runCatching { repository.normalizeDuplicatePlaylistNamesIfNeeded() }
+            }
+            dev.sagor.mika.util.MikaStartupProfiler.markDeferredWorkReleased()
+
+            if (mediaStoreObserver == null) {
+                mediaStoreObserver = MediaStoreContentObserver(
+                    context = app,
+                    onAudioMediaChanged = { scheduleDebouncedRescan() },
+                    onVideoMediaChanged = {
+                        if (settings.value.autoScanVideo) {
+                            refreshVideos(deepScan = false)
+                        }
+                    }
+                ).also { it.register() }
+            }
+        }
+        viewModelScope.launch {
+            settings.map { it.videoSortField to it.videoSortDirection }
+                .distinctUntilChanged()
+                .collect { (field, dir) ->
+                    _videoSortField.value = field
+                    _videoSortDirection.value = dir
+                }
         }
         viewModelScope.launch {
             settings.map { it.enabledTabs }.distinctUntilChanged().collect { enabled ->
@@ -836,6 +1032,16 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
                 ArtworkManager.groupByAlbumEnabled = effectiveGroupByAlbum
             }
         }
+        viewModelScope.launch {
+            settings.map { it.enableArtworkCache }.distinctUntilChanged().collect { enabled ->
+                ArtworkManager.artworkCacheEnabled = enabled
+            }
+        }
+        viewModelScope.launch {
+            settings.map { it.uniqueArtworkHash }.distinctUntilChanged().collect { enabled ->
+                ArtworkManager.uniqueArtworkHashEnabled = enabled
+            }
+        }
         observeCurrentTrackArtAndLyrics()
         viewModelScope.launch {
             combine(
@@ -847,29 +1053,31 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
                     TrackCacheExtractionManager.setPlaybackActive(active)
                 }
         }
-        mediaStoreObserver = MediaStoreContentObserver(
-            context = app,
-            onAudioMediaChanged = { scheduleDebouncedRescan() },
-            onVideoMediaChanged = {
-                if (settings.value.autoScanVideo) {
-                    refreshVideos(deepScan = false)
-                }
-            }
-        ).also { it.register() }
         viewModelScope.launch(Dispatchers.IO) {
-            delay(350L)
+            withTimeoutOrNull(600L) { firstFrameRenderedSignal.await() }
+            delay(50L)
+            dev.sagor.mika.cache.CacheStorage.migrateLegacyInternalStorageIfNeeded(app)
             dev.sagor.mika.cache.CacheStorage.migrateLegacyInternalCachesIfNeeded(app)
             runCatching { dev.sagor.mika.data.backup.BackupManager.ensureMikaStorageFolders(app) }
             PerTrackArtworkCache.ensureCacheVersionReady(app, app.database.mikaDao())
             dev.sagor.mika.cache.MikaPersistentCache.runStartupMaintenance(app)
+            runCatching { repository.purgeExpiredTrashIfEnabled() }
             refreshCacheMetrics()
             refreshLocalBackups()
             if (app.database.mikaDao().countTracksNeedingExtraction() > 0) {
                 TrackCacheExtractionManager.enqueueBackgroundSync(app)
             }
+            val legacyCount = runCatching {
+                dev.sagor.mika.media.LegacyCustomArtworkMigrator.findLegacyCovers(app).size
+            }.getOrDefault(0)
+            if (legacyCount > 0) {
+                _legacyCustomCoversCount.value = legacyCount
+            }
+            _deferredStartupCompleted.value = true
         }
         viewModelScope.launch {
-            delay(1500L)
+            withTimeoutOrNull(600L) { firstFrameRenderedSignal.await() }
+            delay(1200L)
             val autoCreated = repository.runScheduledAutoBackupIfDue()
             if (autoCreated != null) {
                 refreshLocalBackups()
@@ -892,7 +1100,8 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
                 .distinctUntilChanged { old, new ->
                     old?.id == new?.id &&
                         old?.dateModifiedSec == new?.dateModifiedSec &&
-                        old?.tagRevision == new?.tagRevision
+                        old?.tagRevision == new?.tagRevision &&
+                        old?.customAccentArgb == new?.customAccentArgb
                 }
                 .collect { song ->
                     artJob?.cancel()
@@ -925,9 +1134,26 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         _selectedTab.value = tab
     }
 
+    private var lastResumeVideoSyncMs: Long = 0L
+
     fun syncAudioPermissionOnResume(granted: Boolean) {
-        if (_hasAudioPermission.value != granted) {
-            onPermissionChanged(granted)
+        syncMediaPermissionsOnResume(
+            audioGranted = granted,
+            videoGranted = MediaScanner.hasVideoPermission(app)
+        )
+    }
+
+    fun syncMediaPermissionsOnResume(audioGranted: Boolean, videoGranted: Boolean) {
+        if (_hasAudioPermission.value != audioGranted) {
+            onPermissionChanged(audioGranted)
+        }
+        if (_hasVideoPermission.value != videoGranted) {
+            onVideoPermissionChanged(videoGranted)
+        }
+        val now = System.currentTimeMillis()
+        if (settings.value.autoScanVideo && videoGranted && now - lastResumeVideoSyncMs > 15_000L) {
+            lastResumeVideoSyncMs = now
+            refreshVideos(deepScan = false)
         }
     }
 
@@ -939,7 +1165,16 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
             }
             rescanLibrary()
             refreshDeviceFolders()
-            refreshVideos()
+            if (_hasVideoPermission.value) refreshVideos()
+        }
+    }
+
+    fun onVideoPermissionChanged(granted: Boolean) {
+        val wasGranted = _hasVideoPermission.value
+        _hasVideoPermission.value = granted
+        if (granted && !wasGranted) {
+            refreshVideos(deepScan = true)
+            refreshVideoFolders()
         }
     }
 
@@ -1012,6 +1247,7 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun expandLibraryVideoToFullVideo(song: Song) {
         val currentPosMs = playbackProgress.value.positionMs.coerceAtLeast(0L)
+        val wasPlaying = playbackState.value.isPlaying
         playbackController.pausePlayback()
         val targetVideo = resolveVideoItemForSong(song)
         val sharedVideoQueue = playbackState.value.queue
@@ -1023,12 +1259,17 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             listOf(targetVideo) + sharedVideoQueue
         }
-        videoPlaybackController.setPlaybackSpeed(settings.value.defaultVideoSpeed)
+        videoPlaybackController.applyUnifiedSoundAndSpeed(
+            soundControl = settings.value.soundControl,
+            speedOverride = settings.value.defaultVideoSpeed.takeIf { it != 1.0f } ?: settings.value.playbackSpeed,
+            skipSilenceOverride = settings.value.skipSilence
+        )
         videoPlaybackController.playVideo(
             video = targetVideo,
             queue = queue,
             openFullScreen = true,
-            startPositionMs = currentPosMs
+            startPositionMs = currentPosMs,
+            autoPlay = wasPlaying
         )
     }
 
@@ -1042,7 +1283,13 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
             videoPlaybackController.seekTo(0L)
             return
         }
-        val curIdx = playbackState.value.currentIndex.coerceIn(0, q.lastIndex)
+        val currentVideoUri = videoState.value.currentVideo?.contentUri
+        val stateIdx = playbackState.value.currentIndex.coerceIn(0, q.lastIndex)
+        val curIdx = if (currentVideoUri != null && q[stateIdx].contentUri != currentVideoUri) {
+            q.indexOfFirst { it.contentUri == currentVideoUri }.takeIf { it >= 0 } ?: stateIdx
+        } else {
+            stateIdx
+        }
         val rawTarget = curIdx + delta
         val targetIndex = when {
             rawTarget in q.indices -> rawTarget
@@ -1068,7 +1315,11 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
             val videoQueue = q.filter { it.isVideoTrack() }
                 .map { resolveVideoItemForSong(it) }
                 .ifEmpty { listOf(targetVideo) }
-            videoPlaybackController.setPlaybackSpeed(settings.value.defaultVideoSpeed)
+            videoPlaybackController.applyUnifiedSoundAndSpeed(
+                soundControl = settings.value.soundControl,
+                speedOverride = settings.value.playbackSpeed,
+                skipSilenceOverride = settings.value.skipSilence
+            )
             videoPlaybackController.playVideo(
                 video = targetVideo,
                 queue = videoQueue,
@@ -1083,20 +1334,28 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun returnFromFullVideoToMusicPlayer() {
+    fun returnFromFullVideoToMusicPlayer(reopenFullPlayer: Boolean = true) {
         val posMs = videoPositionState.value.positionMs.coerceAtLeast(0L)
         val vs = videoState.value
         val activeUri = vs.currentVideo?.contentUri
         val wasPlaying = vs.isPlaying
-        videoPlaybackController.stopAndDismiss()
         if (playbackState.value.queue.isNotEmpty()) {
+            videoPlaybackController.stopAndDismiss()
             playbackController.syncActiveVideoFromFullScreen(activeUri, posMs, wasPlaying)
-            _openFullPlayerRequests.tryEmit(Unit)
+            if (reopenFullPlayer) {
+                _openFullPlayerRequests.tryEmit(Unit)
+            }
+        } else {
+            // Standalone/external video without a shared queue collapses cleanly into the Unified Mini Player.
+            videoPlaybackController.setFullScreen(false)
         }
     }
 
     fun refreshTrash() {
         viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { repository.purgeExpiredTrashIfEnabled() }
+            }
             val (trashedVids, externalAudios) = withContext(Dispatchers.IO) {
                 val vids = runCatching { VideoScanner.loadAllDeviceTrashedVideos(app) }
                     .getOrDefault(_trashedVideos.value)
@@ -1222,7 +1481,10 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
                     "$base$suffix"
                 }
                 result.skipped > 0 -> "Skipped ${result.skipped} video(s) already at $destLabel"
-                else -> if (move) "Unable to move videos to $destLabel" else "Unable to copy videos to $destLabel"
+                else -> {
+                    val action = if (move) "move" else "copy"
+                    "Couldn't $action videos to $destLabel — pick a folder via 'Choose another device folder' if Android blocked direct access."
+                }
             }
         }
     }
@@ -1442,7 +1704,13 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
     fun setVideoSort(field: VideoSortField, direction: SortDirection) {
         _videoSortField.value = field
         _videoSortDirection.value = direction
+        viewModelScope.launch {
+            repository.settingsDataStore.updateVideoSort(field, direction)
+        }
     }
+
+    fun playlistSongIdsForVideos(videos: List<VideoItem>): List<Long> =
+        videos.map { it.toLibrarySong().id }
 
     fun refreshDeviceFolders() {
         viewModelScope.launch {
@@ -1530,11 +1798,21 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveCustomLyricsForCurrentSong(rawText: String) {
         val activeSong = playbackState.value.currentSong ?: return
+        saveCustomLyricsForSong(activeSong, rawText)
+    }
+
+    fun saveCustomLyricsForSong(song: Song, rawText: String) {
         viewModelScope.launch {
-            val saved = repository.saveCustomLyrics(activeSong.id, rawText)
-            _currentLyrics.value = saved
+            val saved = repository.saveCustomLyrics(song.id, rawText)
+            if (playbackState.value.currentSong?.id == song.id) {
+                _currentLyrics.value = saved
+            }
             _statusMessage.value = if (saved != null) "Lyrics saved for track" else "Custom lyrics cleared"
         }
+    }
+
+    suspend fun loadEditableLyricsText(song: Song): String {
+        return repository.loadRawLyricsText(song)
     }
 
     fun clearCustomLyricsForCurrentSong() {
@@ -1548,6 +1826,10 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
 
     // Playback actions
     fun playSong(song: Song, queueContext: List<Song> = sortedSongs.value, playlistId: Long? = null) {
+        if (playbackState.value.currentSong?.id == song.id) {
+            playbackController.togglePlayPause()
+            return
+        }
         playbackController.playSong(song, queueContext, playlistId)
     }
 
@@ -1559,8 +1841,78 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         playbackController.playNext(song)
     }
 
+    fun playNextSongs(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        playbackController.playNextSongs(songs)
+        _statusMessage.value = if (songs.size == 1) {
+            "Playing \"${songs.first().title}\" next"
+        } else {
+            "${songs.size} songs added to play next"
+        }
+    }
+
     fun addToQueue(songs: List<Song>) {
         playbackController.addToQueue(songs)
+    }
+
+    fun playLastSongs(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        playbackController.addToQueue(songs)
+        _statusMessage.value = if (songs.size == 1) {
+            "Added \"${songs.first().title}\" to end of queue"
+        } else {
+            "Added ${songs.size} songs to end of queue"
+        }
+    }
+
+    fun albumSongsFor(song: Song): List<Song> {
+        val all = librarySongs.value.ifEmpty { rawSongs.value }
+        val byId = if (song.albumId > 0L) all.filter { it.albumId == song.albumId } else emptyList()
+        val matched = byId.ifEmpty {
+            all.filter { it.album.equals(song.album, ignoreCase = true) }
+        }
+        return matched.ifEmpty { listOf(song) }.sortedWith(
+            compareBy<Song> { it.trackNumber }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+        )
+    }
+
+    fun artistSongsFor(song: Song): List<Song> {
+        val all = librarySongs.value.ifEmpty { rawSongs.value }
+        val byId = if (song.artistId > 0L) all.filter { it.artistId == song.artistId } else emptyList()
+        val matched = byId.ifEmpty {
+            all.filter { it.artist.equals(song.artist, ignoreCase = true) }
+        }
+        return matched.ifEmpty { listOf(song) }.sortedWith(
+            compareBy<Song, String>(String.CASE_INSENSITIVE_ORDER) { it.album }
+                .thenBy { it.trackNumber }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+        )
+    }
+
+    fun folderSongsFor(song: Song): List<Song> {
+        val all = librarySongs.value.ifEmpty { rawSongs.value }
+        val matched = all.filter { it.folderPath == song.folderPath }
+        return matched.ifEmpty { listOf(song) }.sortedWith(
+            compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+        )
+    }
+
+    fun addAlbumToQueueAfterCurrent(song: Song): Int {
+        val list = albumSongsFor(song)
+        playbackController.playNextSongs(list)
+        return list.size
+    }
+
+    fun addArtistToQueueAfterCurrent(song: Song): Int {
+        val list = artistSongsFor(song)
+        playbackController.playNextSongs(list)
+        return list.size
+    }
+
+    fun addFolderToQueueAfterCurrent(song: Song): Int {
+        val list = folderSongsFor(song)
+        playbackController.playNextSongs(list)
+        return list.size
     }
 
     fun toggleVideoFavorite(video: VideoItem) {
@@ -1724,6 +2076,10 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPlaybackSpeedAndPitch(speed: Float, pitch: Float) {
         playbackController.setPlaybackSpeedAndPitch(speed, pitch)
+        videoPlaybackController.applyUnifiedSoundAndSpeed(
+            soundControl = settings.value.soundControl,
+            speedOverride = speed
+        )
     }
 
     // Multi-selection actions
@@ -1824,22 +2180,30 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (req.isTrash) {
-            finalizeMoveToTrash(req.songs)
+            finalizeMoveToTrash(req.songs, trashedBySystemPrompt = true)
         } else {
             finalizeRestoreFromTrash(req.songs)
         }
     }
 
-    fun finalizeMoveToTrash(songs: List<Song>) {
+    fun finalizeMoveToTrash(songs: List<Song>, trashedBySystemPrompt: Boolean = false) {
         if (songs.isEmpty()) return
         val ids = songs.map { it.id }
         playbackController.removeSongsFromQueue(ids.toSet())
+        val needsFileTrash = if (trashedBySystemPrompt && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            songs.filterNot(::isMediaStoreBacked)
+        } else {
+            songs
+        }
         viewModelScope.launch {
+            if (needsFileTrash.isNotEmpty()) {
+                repository.moveAudioFilesToStorageTrash(needsFileTrash)
+            }
             repository.moveSongsToTrash(ids)
             val label = if (songs.size == 1) {
-                "Deleted \"${songs.first().title}\""
+                "Moved \"${songs.first().title}\" to Trash"
             } else {
-                "Deleted ${songs.size} tracks"
+                "Moved ${songs.size} tracks to Trash"
             }
             _statusMessage.value = label
             clearSelection()
@@ -1895,6 +2259,16 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveSongToTrash(song: Song) {
         requestMoveToTrash(listOf(song))
+    }
+
+    /**
+     * Moves tracks to device storage Trash (MediaStore.createTrashRequest on Android 11+,
+     * real file move to private trash on API < 30 or non-MediaStore URIs) so deleted files
+     * actually disappear from file managers and galleries.
+     */
+    fun softMoveSongsToTrash(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        requestMoveToTrash(songs)
     }
 
     fun hideSongs(songIds: List<Long>) {
@@ -1994,6 +2368,83 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
     fun reorderPlaylistSongs(playlistId: Long, orderedSongIds: List<Long>) {
         viewModelScope.launch {
             repository.reorderPlaylistSongs(playlistId, orderedSongIds)
+        }
+    }
+
+    // Smart Playlist actions
+    @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+    fun observeSmartPlaylistLiveCount(draftFlow: kotlinx.coroutines.flow.Flow<SmartPlaylist>): kotlinx.coroutines.flow.Flow<Int> {
+        return draftFlow
+            .debounce(220L)
+            .distinctUntilChanged()
+            .flatMapLatest { repository.observeSmartPlaylistMatchCount(it) }
+    }
+
+    @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+    fun observeSmartPlaylistPreview(draftFlow: kotlinx.coroutines.flow.Flow<SmartPlaylist>): kotlinx.coroutines.flow.Flow<SmartPlaylistPreview> {
+        return draftFlow
+            .debounce(200L)
+            .distinctUntilChanged()
+            .flatMapLatest { repository.observeSmartPlaylistPreview(it) }
+    }
+
+    fun saveSmartPlaylist(playlist: SmartPlaylist) {
+        viewModelScope.launch {
+            repository.saveSmartPlaylist(playlist)
+        }
+    }
+
+    fun refreshSmartPlaylist(id: String) {
+        viewModelScope.launch {
+            val count = repository.refreshSmartPlaylist(id)
+            _statusMessage.value = "Updated playlist ($count tracks)"
+        }
+    }
+
+    fun deleteSmartPlaylist(id: String) {
+        viewModelScope.launch {
+            repository.deleteSmartPlaylist(id)
+        }
+    }
+
+    fun duplicateSmartPlaylist(playlist: SmartPlaylist) {
+        viewModelScope.launch {
+            val taken = allPlaylistNamesLowercase.value
+            val baseName = "${playlist.name.trim().ifBlank { "Smart Playlist" }} Copy"
+            val uniqueName = if (baseName.lowercase() !in taken) {
+                baseName
+            } else {
+                var idx = 2
+                var candidate = "$baseName ($idx)"
+                while (candidate.lowercase() in taken) {
+                    idx++
+                    candidate = "$baseName ($idx)"
+                }
+                candidate
+            }
+            val now = System.currentTimeMillis()
+            val copy = playlist.copy(
+                id = newSmartId(),
+                name = uniqueName,
+                createdAt = now,
+                updatedAt = now,
+                lastPlayedAt = 0L
+            )
+            repository.saveSmartPlaylist(copy)
+        }
+    }
+
+    fun playSmartPlaylist(item: SmartPlaylistWithSongs, shuffle: Boolean = false, startIndex: Int = 0) {
+        val songs = item.songs
+        if (songs.isEmpty()) return
+        viewModelScope.launch {
+            repository.markSmartPlaylistPlayed(item.smartPlaylist.id)
+        }
+        if (shuffle) {
+            playAll(songs, shuffle = true)
+        } else {
+            val safeIndex = startIndex.coerceIn(0, songs.lastIndex)
+            playSong(songs[safeIndex], queueContext = songs)
         }
     }
 
@@ -2132,6 +2583,16 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.settingsDataStore.updateShowBottomNavBar(show) }
     }
 
+    fun setLibraryFabAction(action: LibraryFabAction) {
+        viewModelScope.launch { repository.settingsDataStore.updateLibraryFabAction(action) }
+    }
+
+    fun togglePipContentMode(mode: PipContentMode) {
+        val current = settings.value.enabledPipModes
+        val next = if (mode in current) current - mode else current + mode
+        viewModelScope.launch { repository.settingsDataStore.updateEnabledPipModes(next) }
+    }
+
     fun setBottomNavMode(mode: BottomNavMode) {
         viewModelScope.launch { repository.settingsDataStore.updateBottomNavMode(mode) }
     }
@@ -2248,7 +2709,27 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSoundControl(soundControl: SoundControlSettings, speedOverride: Float? = null) {
+        _liveSoundControl.value = soundControl
+        liveSoundControlSyncJob?.cancel()
+        liveSoundControlSyncJob = viewModelScope.launch {
+            delay(360L)
+            _liveSoundControl.value = null
+        }
         playbackController.setSoundControl(soundControl, speedOverride)
+        videoPlaybackController.applyUnifiedSoundAndSpeed(
+            soundControl = soundControl,
+            speedOverride = speedOverride
+        )
+    }
+
+    fun setSharedPlaybackSpeed(speed: Float) {
+        val safe = speed.coerceIn(0.25f, 2.5f)
+        val sc = activeSoundControl.value
+        playbackController.setSoundControl(sc, safe)
+        videoPlaybackController.applyUnifiedSoundAndSpeed(
+            soundControl = sc,
+            speedOverride = safe
+        )
     }
 
     fun setAllowSimultaneousPlayback(enabled: Boolean) {
@@ -2273,6 +2754,10 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissMiniPlayer() {
         playbackController.stopAndDismissFromMiniplayer()
+    }
+
+    fun dismissLocalVideoMiniPlayer() {
+        videoPlaybackController.stopAndDismiss()
     }
 
     fun setShowLyricsBadges(show: Boolean) {
@@ -2374,11 +2859,14 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         year: Int? = null,
         trackNumber: Int? = null,
         artworkUri: Uri? = null,
-        clearArtwork: Boolean = false
+        clearArtwork: Boolean = false,
+        preserveDateModified: Boolean = false,
+        mood: String? = null,
+        rating: Int? = null
     ) {
         if (songIds.isEmpty()) return
         viewModelScope.launch {
-            val updated = repository.updateSongTagsAndArtwork(
+            val outcome = repository.updateSongTagsWithOutcome(
                 songIds = songIds,
                 title = title,
                 artist = artist,
@@ -2387,26 +2875,120 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
                 year = year,
                 trackNumber = trackNumber,
                 artworkUri = artworkUri,
-                clearArtwork = clearArtwork
+                clearArtwork = clearArtwork,
+                preserveDateModified = preserveDateModified
             )
-            playbackController.refreshUpdatedSongs(updated)
-            val currentId = playbackState.value.currentSong?.id
-            if (currentId != null) {
-                val activeUpdated = updated.firstOrNull { it.id == currentId }
-                if (activeUpdated != null) {
-                    launch(Dispatchers.Default) {
-                        val bundle = ArtworkManager.extractArtworkColorBundle(app, activeUpdated)
-                        _currentArtworkColors.value = bundle?.deepPair
-                        _currentBrightArtworkColors.value = bundle?.brightPair
+            val updated = outcome.updatedSongs
+            if (updated.isNotEmpty()) {
+                playbackController.refreshUpdatedSongs(updated)
+                val currentId = playbackState.value.currentSong?.id
+                if (currentId != null) {
+                    val activeUpdated = updated.firstOrNull { it.id == currentId }
+                    if (activeUpdated != null) {
+                        launch(Dispatchers.Default) {
+                            val bundle = ArtworkManager.extractArtworkColorBundle(app, activeUpdated)
+                            _currentArtworkColors.value = bundle?.deepPair
+                            _currentBrightArtworkColors.value = bundle?.brightPair
+                        }
                     }
                 }
             }
-            _statusMessage.value = if (songIds.size == 1) {
-                "Updated tags & cover for \"${updated.firstOrNull()?.title ?: "track"}\""
-            } else {
-                "Updated ${songIds.size} tracks"
+            if (mood != null) {
+                songIds.forEach { setSongMood(it, mood) }
             }
-            clearSelection()
+            if (rating != null) {
+                songIds.forEach { setSongRating(it, rating) }
+            }
+
+            if (outcome.permissionNeededUris.isNotEmpty()) {
+                _pendingTagWriteRequest.value = PendingTagWriteRequest(
+                    songIds = songIds,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    genre = genre,
+                    year = year,
+                    trackNumber = trackNumber,
+                    artworkUri = artworkUri,
+                    clearArtwork = clearArtwork,
+                    preserveDateModified = preserveDateModified,
+                    mood = mood,
+                    rating = rating,
+                    uris = outcome.permissionNeededUris,
+                    recoverable = outcome.firstRecoverable
+                )
+                return@launch
+            }
+
+            _statusMessage.value = when {
+                outcome.succeededCount > 0 && outcome.primaryErrorMessage == null -> {
+                    if (songIds.size == 1) {
+                        "Updated tags & cover for \"${updated.firstOrNull()?.title ?: "track"}\""
+                    } else {
+                        "Updated ${outcome.succeededCount} tracks"
+                    }
+                }
+                outcome.primaryErrorMessage != null -> outcome.primaryErrorMessage
+                else -> dev.sagor.mika.media.AudioTagWriter.MSG_WRITE_FAILED
+            }
+            if (outcome.succeededCount > 0) {
+                clearSelection()
+            }
+        }
+    }
+
+    fun completePendingTagWriteRequest(granted: Boolean) {
+        val pending = _pendingTagWriteRequest.value ?: return
+        _pendingTagWriteRequest.value = null
+        if (!granted) {
+            _statusMessage.value = dev.sagor.mika.media.AudioTagWriter.MSG_PERMISSION_DENIED
+            return
+        }
+        updateSongTagsAndArtwork(
+            songIds = pending.songIds,
+            title = pending.title,
+            artist = pending.artist,
+            album = pending.album,
+            genre = pending.genre,
+            year = pending.year,
+            trackNumber = pending.trackNumber,
+            artworkUri = pending.artworkUri,
+            clearArtwork = pending.clearArtwork,
+            preserveDateModified = pending.preserveDateModified,
+            mood = pending.mood,
+            rating = pending.rating
+        )
+    }
+
+    fun dismissLegacyCustomCoversPrompt() {
+        _legacyCustomCoversCount.value = 0
+    }
+
+    fun migrateLegacyCustomCovers() {
+        _legacyCustomCoversCount.value = 0
+        viewModelScope.launch {
+            val result = dev.sagor.mika.media.LegacyCustomArtworkMigrator.migrateAll(
+                context = app,
+                dao = app.database.mikaDao()
+            )
+            if (result.succeededCount > 0) {
+                _statusMessage.value = "Migrated ${result.succeededCount} cover(s) into song tags."
+            }
+            if (result.failedFiles.isNotEmpty()) {
+                _legacyCustomCoversFailed.value = result.failedFiles
+            } else if (result.succeededCount == 0) {
+                _statusMessage.value = "No legacy covers could be migrated."
+            }
+        }
+    }
+
+    fun dismissLegacyCustomCoversFailed(deleteFiles: Boolean) {
+        val files = _legacyCustomCoversFailed.value
+        _legacyCustomCoversFailed.value = emptyList()
+        if (deleteFiles && files.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                dev.sagor.mika.media.LegacyCustomArtworkMigrator.deleteFiles(files)
+            }
         }
     }
 
@@ -2470,6 +3052,16 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun togglePinPlaylist(key: String) {
+        val current = settings.value.pinnedPlaylistKeys.toMutableSet()
+        if (!current.add(key)) {
+            current.remove(key)
+        }
+        viewModelScope.launch {
+            repository.settingsDataStore.updatePinnedPlaylistKeys(current)
+        }
+    }
+
     fun setMinDurationSec(seconds: Int) {
         viewModelScope.launch {
             repository.settingsDataStore.updateMinDurationSec(seconds)
@@ -2505,9 +3097,52 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setGroupArtworkByAlbum(enabled: Boolean) {
-        ArtworkManager.groupByAlbumEnabled = enabled
+        ArtworkManager.groupByAlbumEnabled = enabled && !settings.value.showActualArtworkInLists
+        runCatching { app.imageLoader.memoryCache?.clear() }
         viewModelScope.launch {
             repository.settingsDataStore.updateGroupArtworkByAlbum(enabled)
+        }
+    }
+
+    fun setEnableArtworkCache(enabled: Boolean) {
+        ArtworkManager.artworkCacheEnabled = enabled
+        viewModelScope.launch {
+            repository.settingsDataStore.updateEnableArtworkCache(enabled)
+        }
+    }
+
+    fun setUniqueArtworkHash(enabled: Boolean) {
+        ArtworkManager.uniqueArtworkHashEnabled = enabled
+        viewModelScope.launch {
+            repository.settingsDataStore.updateUniqueArtworkHash(enabled)
+        }
+    }
+
+    fun setForceSquaredTrackThumbnail(enabled: Boolean) {
+        viewModelScope.launch { repository.settingsDataStore.updateForceSquaredTrackThumbnail(enabled) }
+    }
+
+    fun setTrackThumbnailSizeDp(sizeDp: Int) {
+        viewModelScope.launch { repository.settingsDataStore.updateTrackThumbnailSizeDp(sizeDp) }
+    }
+
+    fun setTrackTileHeightDp(heightDp: Int) {
+        viewModelScope.launch { repository.settingsDataStore.updateTrackTileHeightDp(heightDp) }
+    }
+
+    fun setSubpageHeaderStyles(
+        album: SubpageHeaderStyle? = null,
+        artist: SubpageHeaderStyle? = null,
+        genre: SubpageHeaderStyle? = null,
+        playlist: SubpageHeaderStyle? = null
+    ) {
+        viewModelScope.launch {
+            repository.settingsDataStore.updateSubpageHeaderStyles(
+                album = album,
+                artist = artist,
+                genre = genre,
+                playlist = playlist
+            )
         }
     }
 
@@ -2569,9 +3204,20 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun reorderStatsSections(newOrder: List<StatsSectionId>) {
+        val current = settings.value
+        val normalized = (newOrder.distinct() + StatsSectionId.entries.filter { it !in newOrder })
+        viewModelScope.launch {
+            repository.settingsDataStore.updateStatsSectionLayout(normalized, current.hiddenStatsSections)
+        }
+    }
+
     fun resetStatsSectionLayout() {
         viewModelScope.launch {
-            repository.settingsDataStore.updateStatsSectionLayout(StatsSectionId.entries, emptySet())
+            repository.settingsDataStore.updateStatsSectionLayout(
+                StatsSectionId.entries,
+                dev.sagor.mika.model.defaultHiddenStatsSections
+            )
         }
     }
 
@@ -2729,7 +3375,10 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
                             "$baseMsg$suffix"
                         }
                         result.skipped > 0 -> "Skipped ${result.skipped} track(s) already in ${result.destinationLabel}"
-                        else -> if (result.moved) "Unable to move files to ${result.destinationLabel}" else "Unable to copy files to ${result.destinationLabel}"
+                        else -> {
+                            val action = if (result.moved) "move" else "copy"
+                            "Couldn't $action files to ${result.destinationLabel} — pick a folder via 'Choose another device folder' if Android blocked direct access."
+                        }
                     }
                 }
                 is MusicRepository.TransferResult.Failure -> {
@@ -2887,6 +3536,18 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun reorderHomeSections(ordered: List<HomeSectionId>) {
+        viewModelScope.launch {
+            val current = settings.value
+            val normalized = (ordered + HomeSectionId.entries).distinct()
+            repository.settingsDataStore.updateHomeCustomization(
+                showGreeting = current.showHomeGreeting,
+                order = normalized,
+                hidden = current.hiddenHomeSections
+            )
+        }
+    }
+
     fun resetHomeSectionLayout() {
         viewModelScope.launch {
             repository.settingsDataStore.updateHomeCustomization(
@@ -2989,9 +3650,13 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun setAsRingtone(song: Song, onNeedWritePermission: () -> Unit) {
+    fun setAsRingtone(
+        song: Song,
+        ringtoneType: Int = android.media.RingtoneManager.TYPE_RINGTONE,
+        onNeedWritePermission: () -> Unit
+    ) {
         if (song.isVideoTrack()) {
-            _statusMessage.value = "Video files cannot be set as a ringtone"
+            _statusMessage.value = "Video files cannot be set as a system sound"
             return
         }
         val canWrite = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
@@ -3001,13 +3666,17 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
             onNeedWritePermission()
             return
         }
+        val typeLabel = when (ringtoneType) {
+            android.media.RingtoneManager.TYPE_NOTIFICATION -> "notification sound"
+            android.media.RingtoneManager.TYPE_ALARM -> "alarm tone"
+            else -> "ringtone"
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val result = runCatching {
                 val parsed = runCatching { Uri.parse(song.contentUri) }.getOrNull()
                 val ringtoneUri = if (parsed != null && parsed.scheme == "content") {
                     parsed
                 } else {
-                    // Fallback MediaStore lookup by DATA path
                     val resolved = app.contentResolver.query(
                         android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                         arrayOf(android.provider.MediaStore.Audio.Media._ID),
@@ -3027,15 +3696,119 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 android.media.RingtoneManager.setActualDefaultRingtoneUri(
                     app,
-                    android.media.RingtoneManager.TYPE_RINGTONE,
+                    ringtoneType,
                     ringtoneUri
                 )
             }
             withContext(Dispatchers.Main) {
                 if (result.isSuccess) {
-                    _statusMessage.value = "Set \"${song.title}\" as ringtone"
+                    _statusMessage.value = "Set \"${song.title}\" as $typeLabel"
                 } else {
-                    _statusMessage.value = "Could not set ringtone on this device"
+                    _statusMessage.value = "Could not set $typeLabel on this device"
+                }
+            }
+        }
+    }
+
+    suspend fun getExistingFileNamesInFolder(song: Song): Set<String> {
+        return repository.getExistingFileNamesInFolder(song)
+    }
+
+    fun clearSongData(
+        song: Song,
+        clearArtworkCache: Boolean,
+        clearPlayHistory: Boolean,
+        clearListenCount: Boolean,
+        clearTagsCache: Boolean,
+        onUpdated: ((Song) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val updated = repository.clearSongData(
+                songId = song.id,
+                clearArtworkCache = clearArtworkCache,
+                clearPlayHistory = clearPlayHistory,
+                clearListenCount = clearListenCount,
+                clearTagsCache = clearTagsCache
+            )
+            if (updated != null) {
+                playbackController.refreshUpdatedSongs(listOf(updated))
+                if (playbackState.value.currentSong?.id == updated.id && clearArtworkCache) {
+                    val bundle = ArtworkManager.extractArtworkColorBundle(app, updated)
+                    _currentArtworkColors.value = bundle?.deepPair
+                    _currentBrightArtworkColors.value = bundle?.brightPair
+                }
+                onUpdated?.invoke(updated)
+            }
+            _statusMessage.value = "Cleared selected data for \"${song.title}\""
+        }
+    }
+
+    fun reindexSong(
+        song: Song,
+        reindexArtwork: Boolean,
+        reindexMetadata: Boolean,
+        onUpdated: ((Song) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val updated = repository.reindexSong(
+                songId = song.id,
+                reindexArtwork = reindexArtwork,
+                reindexMetadata = reindexMetadata
+            )
+            if (updated != null) {
+                playbackController.refreshUpdatedSongs(listOf(updated))
+                if (playbackState.value.currentSong?.id == updated.id) {
+                    if (reindexArtwork) {
+                        val bundle = ArtworkManager.extractArtworkColorBundle(app, updated)
+                        _currentArtworkColors.value = bundle?.deepPair
+                        _currentBrightArtworkColors.value = bundle?.brightPair
+                    }
+                    if (reindexMetadata) {
+                        _currentLyrics.value = repository.loadLyrics(updated)
+                    }
+                }
+                onUpdated?.invoke(updated)
+            }
+            _statusMessage.value = when {
+                reindexArtwork && reindexMetadata -> "Re-indexed artwork & metadata"
+                reindexArtwork -> "Re-indexed artwork"
+                reindexMetadata -> "Re-indexed metadata"
+                else -> "Re-index complete"
+            }
+        }
+    }
+
+    suspend fun extractSongPaletteSwatches(song: Song): List<ArtworkManager.SongPaletteSwatch> {
+        return ArtworkManager.extractSongPaletteSwatches(app, song)
+    }
+
+    suspend fun getSongDominantColorArgb(song: Song): Int? {
+        return ArtworkManager.getSongDominantColorArgb(app, song)
+    }
+
+    fun setSongCustomAccentArgb(song: Song, argb: Long, onUpdated: ((Song) -> Unit)? = null) {
+        viewModelScope.launch {
+            val updated = repository.setSongCustomAccentArgb(song.id, argb)
+            if (updated != null) {
+                playbackController.refreshUpdatedSongs(listOf(updated))
+                onUpdated?.invoke(updated)
+            }
+            _statusMessage.value = if (argb == 0L) {
+                "Reset player accent for \"${song.title}\""
+            } else {
+                "Applied custom player accent"
+            }
+        }
+    }
+
+    fun setAutoPurgeTrash30Days(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.settingsDataStore.updateAutoPurgeTrash30Days(enabled)
+            if (enabled) {
+                val purged = withContext(Dispatchers.IO) { repository.purgeExpiredTrashIfEnabled() }
+                if (purged > 0) {
+                    refreshTrash()
+                    _statusMessage.value = "Auto-purged $purged expired tracks from Trash"
                 }
             }
         }
@@ -3073,9 +3846,14 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshCacheMetrics() {
-        val breakdown = withContext(Dispatchers.IO) { repository.getCacheBreakdown() }
-        _cacheBreakdown.value = breakdown
-        _cacheSizeBytes.value = breakdown.totalBytes
+        _isCacheLoading.value = true
+        try {
+            val breakdown = withContext(Dispatchers.IO) { repository.getCacheBreakdown() }
+            _cacheBreakdown.value = breakdown
+            _cacheSizeBytes.value = breakdown.totalBytes
+        } finally {
+            _isCacheLoading.value = false
+        }
     }
 
     fun refreshCacheBreakdown() {
@@ -3089,6 +3867,54 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
             val freed = repository.clearArtworkCache()
             refreshCacheMetrics()
             _statusMessage.value = "Cleared artwork cache (${dev.sagor.mika.util.Formatters.formatFileSize(freed)})"
+        }
+    }
+
+    fun clearVideoThumbCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val freed = repository.clearVideoThumbCache()
+            refreshCacheMetrics()
+            _statusMessage.value = "Cleared video thumbnails cache (${dev.sagor.mika.util.Formatters.formatFileSize(freed)})"
+        }
+    }
+
+    fun clearWaveformCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val freed = repository.clearWaveformCache()
+            refreshCacheMetrics()
+            _statusMessage.value = "Cleared waveform cache (${dev.sagor.mika.util.Formatters.formatFileSize(freed)})"
+        }
+    }
+
+    fun clearLyricsCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val freed = repository.clearLyricsCache()
+            refreshCacheMetrics()
+            _statusMessage.value = "Cleared lyrics cache (${dev.sagor.mika.util.Formatters.formatFileSize(freed)})"
+        }
+    }
+
+    fun clearYouTubeCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val freed = repository.clearYouTubeCache()
+            refreshCacheMetrics()
+            _statusMessage.value = "Cleared YouTube cache (${dev.sagor.mika.util.Formatters.formatFileSize(freed)})"
+        }
+    }
+
+    fun clearMetadataCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val freed = repository.clearMetadataCache()
+            refreshCacheMetrics()
+            _statusMessage.value = "Cleared metadata cache (${dev.sagor.mika.util.Formatters.formatFileSize(freed)})"
+        }
+    }
+
+    fun clearCoilDiskCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val freed = repository.clearCoilDiskCache()
+            refreshCacheMetrics()
+            _statusMessage.value = "Cleared image disk cache (${dev.sagor.mika.util.Formatters.formatFileSize(freed)})"
         }
     }
 
@@ -3111,6 +3937,70 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.resetAllSettings()
             _statusMessage.value = "Settings reset to defaults"
+        }
+    }
+
+    fun resetAppearanceSettings() {
+        viewModelScope.launch {
+            repository.resetAppearanceSettings()
+            _statusMessage.value = "Layout & appearance settings reset"
+        }
+    }
+
+    fun setNotificationStyle(style: NotificationStyle) {
+        viewModelScope.launch {
+            repository.settingsDataStore.updateNotificationStyle(style)
+        }
+    }
+
+    fun setNotificationLockScreenControls(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.settingsDataStore.updateNotificationLockScreenControls(enabled)
+        }
+    }
+
+    fun setNotificationShowArtwork(show: Boolean) {
+        viewModelScope.launch {
+            repository.settingsDataStore.updateNotificationShowArtwork(show)
+        }
+    }
+
+    fun setNotificationButtons(
+        showPrevious: Boolean? = null,
+        showPlayPause: Boolean? = null,
+        showNext: Boolean? = null,
+        showFavorite: Boolean? = null,
+        showClose: Boolean? = null
+    ) {
+        viewModelScope.launch {
+            repository.settingsDataStore.updateNotificationButtons(
+                showPrevious = showPrevious,
+                showPlayPause = showPlayPause,
+                showNext = showNext,
+                showFavorite = showFavorite,
+                showClose = showClose
+            )
+        }
+    }
+
+    fun setNotificationCustomButtons(buttons: List<NotificationActionButton>) {
+        viewModelScope.launch {
+            repository.settingsDataStore.updateNotificationCustomButtons(buttons)
+        }
+    }
+
+    fun addAudioBookmarkForCurrentSong() {
+        val song = playbackState.value.currentSong ?: return
+        val posMs = playbackProgress.value.positionMs.coerceAtLeast(0L)
+        viewModelScope.launch {
+            repository.settingsDataStore.addAudioBookmark(song.id, song.title, posMs)
+            _statusMessage.value = "Bookmark added at ${dev.sagor.mika.util.Formatters.formatDuration(posMs)}"
+        }
+    }
+
+    fun removeAudioBookmark(createdAtMs: Long) {
+        viewModelScope.launch {
+            repository.settingsDataStore.removeAudioBookmark(createdAtMs)
         }
     }
 
@@ -3406,10 +4296,51 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         val cmp: Comparator<Playlist> = when (field) {
             PlaylistSortField.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
             PlaylistSortField.TRACK_COUNT -> compareBy<Playlist> { it.songCount }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-            PlaylistSortField.CREATED_AT -> compareBy { it.createdAt }
-            PlaylistSortField.LAST_PLAYED -> compareBy { it.lastPlayedAt }
-            PlaylistSortField.DURATION -> compareBy { it.totalDurationMs }
+            PlaylistSortField.CREATED_AT -> compareBy<Playlist> { it.createdAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            PlaylistSortField.UPDATED_AT -> compareBy<Playlist> { it.updatedAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            PlaylistSortField.LAST_PLAYED -> compareBy<Playlist> { it.lastPlayedAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            PlaylistSortField.DURATION -> compareBy<Playlist> { it.totalDurationMs }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
             PlaylistSortField.AVG_DURATION -> compareBy<Playlist> {
+                if (it.songCount > 0) it.totalDurationMs / it.songCount else 0L
+            }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+        }
+        val sorted = list.sortedWith(cmp)
+        return if (direction == SortDirection.DESCENDING) sorted.reversed() else sorted
+    }
+
+    private fun sortSmartPlaylists(
+        list: List<SmartPlaylistWithSongs>,
+        field: PlaylistSortField,
+        direction: SortDirection
+    ): List<SmartPlaylistWithSongs> {
+        val cmp: Comparator<SmartPlaylistWithSongs> = when (field) {
+            PlaylistSortField.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.smartPlaylist.name }
+            PlaylistSortField.TRACK_COUNT -> compareBy<SmartPlaylistWithSongs> { it.songs.size }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.smartPlaylist.name }
+            PlaylistSortField.CREATED_AT -> compareBy<SmartPlaylistWithSongs> { it.smartPlaylist.createdAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.smartPlaylist.name }
+            PlaylistSortField.UPDATED_AT -> compareBy<SmartPlaylistWithSongs> { it.smartPlaylist.updatedAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.smartPlaylist.name }
+            PlaylistSortField.LAST_PLAYED -> compareBy<SmartPlaylistWithSongs> { it.smartPlaylist.lastPlayedAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.smartPlaylist.name }
+            PlaylistSortField.DURATION -> compareBy<SmartPlaylistWithSongs> { it.totalDurationMs }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.smartPlaylist.name }
+            PlaylistSortField.AVG_DURATION -> compareBy<SmartPlaylistWithSongs> {
+                if (it.songs.isNotEmpty()) it.totalDurationMs / it.songs.size else 0L
+            }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.smartPlaylist.name }
+        }
+        val sorted = list.sortedWith(cmp)
+        return if (direction == SortDirection.DESCENDING) sorted.reversed() else sorted
+    }
+
+    private fun sortUnifiedPlaylists(
+        list: List<UnifiedPlaylistEntry>,
+        field: PlaylistSortField,
+        direction: SortDirection
+    ): List<UnifiedPlaylistEntry> {
+        val cmp: Comparator<UnifiedPlaylistEntry> = when (field) {
+            PlaylistSortField.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            PlaylistSortField.TRACK_COUNT -> compareBy<UnifiedPlaylistEntry> { it.songCount }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            PlaylistSortField.CREATED_AT -> compareBy<UnifiedPlaylistEntry> { it.createdAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            PlaylistSortField.UPDATED_AT -> compareBy<UnifiedPlaylistEntry> { it.updatedAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            PlaylistSortField.LAST_PLAYED -> compareBy<UnifiedPlaylistEntry> { it.lastPlayedAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            PlaylistSortField.DURATION -> compareBy<UnifiedPlaylistEntry> { it.totalDurationMs }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            PlaylistSortField.AVG_DURATION -> compareBy<UnifiedPlaylistEntry> {
                 if (it.songCount > 0) it.totalDurationMs / it.songCount else 0L
             }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
         }
@@ -3711,39 +4642,6 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun VideoItem.toLibrarySong(): Song {
-        val rawHash = ((id.hashCode().toLong() shl 16) xor contentUri.hashCode().toLong())
-        val hashKey = rawHash and 0x0FFF_FFFF_FFFFL
-        val libraryId = -(0x4000_0000_0000L + hashKey)
-        val resolvedFolder = folderName.ifBlank { "Videos" }
-        val resolvedFolderPath = "/Videos/$resolvedFolder"
-        val resolvedFilePath = runCatching {
-            val u = Uri.parse(contentUri)
-            if (u.scheme.equals("file", ignoreCase = true)) u.path.orEmpty() else ""
-        }.getOrDefault("")
-        return Song(
-            id = libraryId,
-            title = title,
-            artist = resolvedFolder,
-            album = "Videos",
-            albumId = -900L,
-            artistId = -900L,
-            durationMs = durationMs,
-            contentUri = contentUri,
-            filePath = resolvedFilePath,
-            folderPath = resolvedFolderPath,
-            folderName = resolvedFolder,
-            mimeType = mimeType.ifBlank { "video/mp4" },
-            sizeBytes = sizeBytes,
-            dateAddedSec = dateAddedSec,
-            dateModifiedSec = dateAddedSec,
-            isFavorite = isFavorite,
-            mood = mood,
-            rating = rating,
-            trackKey = computeTrackKey(resolvedFilePath, contentUri, libraryId)
-        )
-    }
-
     private fun computeListeningAnalytics(
         songs: List<Song>,
         history: List<dev.sagor.mika.data.db.PlayHistoryEntity>
@@ -3894,4 +4792,6 @@ class MikaViewModel(application: Application) : AndroidViewModel(application) {
             topGenresTable = topGenresTable
         )
     }
+
+    suspend fun loadSongComposersMap(): Map<Long, String> = repository.loadSongComposersMap()
 }

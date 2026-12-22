@@ -22,6 +22,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Rational
 import android.view.SurfaceView
+import android.view.ViewTreeObserver
 import androidx.annotation.RequiresApi
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -34,19 +35,28 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -60,6 +70,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -67,6 +79,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -86,12 +99,15 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarData
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -99,6 +115,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -112,8 +131,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -127,11 +148,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -142,6 +165,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -161,43 +185,61 @@ import dev.sagor.mika.model.BottomNavStyle
 import dev.sagor.mika.model.CollectionType
 import dev.sagor.mika.model.FolderSortField
 import dev.sagor.mika.model.GenreSortField
+import dev.sagor.mika.model.LyricsData
 import dev.sagor.mika.model.MainTab
 import dev.sagor.mika.model.NotificationTapAction
+import dev.sagor.mika.model.PipContentMode
+import dev.sagor.mika.model.PlaybackProgressState
+import dev.sagor.mika.model.PlaybackUiState
 import dev.sagor.mika.model.PlayerBackgroundMode
 import dev.sagor.mika.model.PlaylistSortField
+import dev.sagor.mika.model.SmartPlaylist
 import dev.sagor.mika.model.Song
 import dev.sagor.mika.model.TrackSwipeAction
 import dev.sagor.mika.model.VideoItem
 import dev.sagor.mika.model.VideoPlaybackUiState
+import dev.sagor.mika.model.isVideoTrack
+import dev.sagor.mika.ui.components.TrackArtwork
 import dev.sagor.mika.ui.components.AddToPlaylistSheet
+import dev.sagor.mika.ui.components.AdvancedDialog
 import dev.sagor.mika.ui.components.BottomNavCustomizationSheet
+import dev.sagor.mika.ui.components.ClearSongDataDialog
+import dev.sagor.mika.ui.components.DESKTOP_RIGHT_PANE_WEIGHT
+import dev.sagor.mika.ui.components.DesktopNowPlayingPane
 import dev.sagor.mika.ui.components.FloatingNotificationMiniPlayerOverlay
-import dev.sagor.mika.ui.components.FloatingVideoPipOverlay
 import dev.sagor.mika.ui.components.FolderTransferDialog
 import dev.sagor.mika.ui.components.FullscreenArtworkViewer
-import dev.sagor.mika.ui.components.MINI_PIP_SCALE_MEDIUM
-import dev.sagor.mika.ui.components.MiniPipCorner
+import dev.sagor.mika.ui.components.LyricsEditorDialog
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import dev.sagor.mika.ui.components.MikaAutoHideHeaderContainer
+import dev.sagor.mika.ui.components.MikaDesktopNavigationRail
+import dev.sagor.mika.ui.components.MikaGlobalHeader
 import dev.sagor.mika.ui.components.MikaSelectionAction
 import dev.sagor.mika.ui.components.MikaSelectionBottomBar
 import dev.sagor.mika.ui.components.MiniPlayer
+import dev.sagor.mika.ui.components.rememberMikaAutoHideHeaderState
+import dev.sagor.mika.ui.components.isDesktopModeActive
+import dev.sagor.mika.ui.components.resolveEffectiveWidthSizeClass
 import dev.sagor.mika.ui.components.PlayerBackgroundDialog
 import dev.sagor.mika.ui.components.RateAndMoodDialog
 import dev.sagor.mika.ui.components.RenameTrackDialog
-import dev.sagor.mika.ui.components.SongActionsSheet
+import dev.sagor.mika.ui.components.SetAsSoundDialog
+import dev.sagor.mika.ui.components.SongActionDialog
+import dev.sagor.mika.ui.components.SongColorPaletteDialog
 import dev.sagor.mika.ui.components.SongInfoDialog
 import dev.sagor.mika.ui.components.MikaTooltipIconButton
-import dev.sagor.mika.ui.components.SortBottomSheet
+import dev.sagor.mika.ui.components.MikaSortDropdownMenu
+import dev.sagor.mika.ui.components.SongSortDropdownMenu
 import dev.sagor.mika.ui.components.TagEditorSheet
-import dev.sagor.mika.ui.components.TypedSortBottomSheet
 import dev.sagor.mika.ui.components.VideoFolderTransferDialog
 import dev.sagor.mika.ui.navigation.MikaRoute
 import dev.sagor.mika.ui.screens.AboutScreen
 import dev.sagor.mika.ui.screens.AlbumDetailScreen
-import dev.sagor.mika.ui.screens.AnalyticsStatisticsScreen
 import dev.sagor.mika.ui.screens.ArtistDetailScreen
 import dev.sagor.mika.ui.screens.BackupScreen
 import dev.sagor.mika.ui.screens.CollectionScreen
-import dev.sagor.mika.ui.screens.EqualizerSheet
+import dev.sagor.mika.ui.screens.LibraryCategoryMode
+import dev.sagor.mika.ui.screens.LibraryCategoryScreen
 import dev.sagor.mika.ui.screens.FoldersScreen
 import dev.sagor.mika.ui.screens.FullPlayerScreen
 import dev.sagor.mika.ui.screens.FullVideoPlayerScreen
@@ -214,8 +256,10 @@ import dev.sagor.mika.ui.screens.PlaylistDetailScreen
 import dev.sagor.mika.ui.screens.PlaylistsScreen
 import dev.sagor.mika.ui.screens.QueueSheet
 import dev.sagor.mika.ui.screens.SearchScreen
-import dev.sagor.mika.ui.screens.SettingsScreen
+import dev.sagor.mika.ui.screens.settings.SettingsScreen
 import dev.sagor.mika.ui.screens.SleepTimerSheet
+import dev.sagor.mika.ui.screens.SmartPlaylistBuilderDialog
+import dev.sagor.mika.ui.screens.SmartPlaylistDetailScreen
 import dev.sagor.mika.ui.screens.SoundControlScreen
 import dev.sagor.mika.ui.screens.SpeedAndPitchSheet
 import dev.sagor.mika.ui.screens.StatisticsScreen
@@ -227,12 +271,35 @@ import dev.sagor.mika.playback.MikaPlaybackService
 import dev.sagor.mika.ui.icons.MikaIcons
 import dev.sagor.mika.ui.theme.LocalMikaColors
 import dev.sagor.mika.ui.theme.LocalMikaHeadingFontFamily
+import dev.sagor.mika.ui.theme.LocalMikaMiniPlayerBottomInset
 import dev.sagor.mika.ui.theme.LocalMikaOnListArtworkGesture
+import dev.sagor.mika.ui.theme.MikaMotion
 import dev.sagor.mika.ui.theme.MikaTheme
 import dev.sagor.mika.ui.theme.mikaScaledIcon
 import dev.sagor.mika.ui.viewmodel.MikaViewModel
+import dev.sagor.mika.ui.viewmodel.SongActionSubDialog
+import dev.sagor.mika.ui.viewmodel.SongActionViewModel
+import dev.sagor.mika.cache.CacheStorage
 import dev.sagor.mika.util.AppIconManager
 import dev.sagor.mika.util.MikaLogManager
+import dev.sagor.mika.util.MikaStartupProfiler
+import dev.sagor.mika.youtube.data.ActiveYouTubeSession
+import dev.sagor.mika.youtube.data.YouTubeModule
+import dev.sagor.mika.youtube.data.YouTubeSessionController
+import dev.sagor.mika.youtube.ui.components.LocalYouTubeImageLoader
+import dev.sagor.mika.youtube.ui.components.LocalYouTubeSessionLogin
+import dev.sagor.mika.youtube.ui.screens.YouTubeCacheSettingsScreen
+import dev.sagor.mika.youtube.ui.screens.YouTubeChannelScreen
+import dev.sagor.mika.youtube.ui.screens.YouTubeMainScreen
+import dev.sagor.mika.youtube.ui.screens.YouTubePlaylistDetailScreen
+import dev.sagor.mika.youtube.ui.screens.YouTubeSettingsScreen
+import dev.sagor.mika.youtube.ui.screens.YouTubeWatchScreen
+import dev.sagor.mika.youtube.viewmodel.YouTubeChannelViewModel
+import dev.sagor.mika.youtube.viewmodel.YouTubeMainViewModel
+import dev.sagor.mika.youtube.viewmodel.YouTubePlaylistDetailViewModel
+import dev.sagor.mika.youtube.viewmodel.YouTubeSearchViewModel
+import dev.sagor.mika.youtube.viewmodel.YouTubeSettingsViewModel
+import dev.sagor.mika.youtube.viewmodel.YouTubeWatchViewModel
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import java.io.File
@@ -242,6 +309,7 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -252,7 +320,6 @@ import kotlin.math.roundToInt
 private enum class ActiveSortSheet {
     SONGS,
     PLAYLISTS,
-    FOLDERS,
     ALBUMS,
     ARTISTS,
     GENRES
@@ -283,12 +350,127 @@ internal fun selectPipActionKinds(hasVideo: Boolean, maxActions: Int): List<PipA
     }
 }
 
+internal fun selectMediaPipActionKinds(hasContent: Boolean, maxActions: Int): List<PipActionKind> {
+    return selectPipActionKinds(hasVideo = hasContent, maxActions = maxActions)
+}
+
+internal fun resolveUnifiedMiniSource(
+    preferredSource: ActiveMiniMediaSource,
+    hasAudioOrShared: Boolean,
+    isAudioPlaying: Boolean,
+    hasLocalVideo: Boolean,
+    isLocalVideoPlaying: Boolean,
+    hasYouTube: Boolean,
+    isYouTubePlaying: Boolean
+): ActiveMiniMediaSource {
+    fun isAvailable(source: ActiveMiniMediaSource): Boolean = when (source) {
+        ActiveMiniMediaSource.NONE -> false
+        ActiveMiniMediaSource.AUDIO_OR_SHARED -> hasAudioOrShared
+        ActiveMiniMediaSource.LOCAL_VIDEO -> hasLocalVideo
+        ActiveMiniMediaSource.YOUTUBE -> hasYouTube
+    }
+
+    fun isPlaying(source: ActiveMiniMediaSource): Boolean = when (source) {
+        ActiveMiniMediaSource.NONE -> false
+        ActiveMiniMediaSource.AUDIO_OR_SHARED -> isAudioPlaying
+        ActiveMiniMediaSource.LOCAL_VIDEO -> isLocalVideoPlaying
+        ActiveMiniMediaSource.YOUTUBE -> isYouTubePlaying
+    }
+
+    if (!hasAudioOrShared && !hasLocalVideo && !hasYouTube) {
+        return ActiveMiniMediaSource.NONE
+    }
+
+    val playingSources = buildList {
+        if (hasLocalVideo && isLocalVideoPlaying) add(ActiveMiniMediaSource.LOCAL_VIDEO)
+        if (hasYouTube && isYouTubePlaying) add(ActiveMiniMediaSource.YOUTUBE)
+        if (hasAudioOrShared && isAudioPlaying) add(ActiveMiniMediaSource.AUDIO_OR_SHARED)
+    }
+    if (playingSources.isNotEmpty()) {
+        if (preferredSource in playingSources) return preferredSource
+        return playingSources.first()
+    }
+
+    if (isAvailable(preferredSource) && isPlaying(preferredSource)) return preferredSource
+    if (isAvailable(preferredSource)) return preferredSource
+
+    return when {
+        hasLocalVideo -> ActiveMiniMediaSource.LOCAL_VIDEO
+        hasYouTube -> ActiveMiniMediaSource.YOUTUBE
+        hasAudioOrShared -> ActiveMiniMediaSource.AUDIO_OR_SHARED
+        else -> ActiveMiniMediaSource.NONE
+    }
+}
+
+internal fun VideoItem.toUnifiedMiniSong(): Song {
+    val rawHash = ((id.hashCode().toLong() shl 16) xor contentUri.hashCode().toLong())
+    val hashKey = rawHash and 0x0FFF_FFFF_FFFFL
+    val libraryId = -(0x4000_0000_0000L + hashKey)
+    val resolvedFolder = folderName.ifBlank { "Videos" }
+    return Song(
+        id = libraryId,
+        title = title,
+        artist = resolvedFolder,
+        album = "Videos",
+        albumId = -900L,
+        artistId = -900L,
+        durationMs = durationMs,
+        contentUri = contentUri,
+        filePath = "",
+        folderPath = "/Videos/$resolvedFolder",
+        folderName = resolvedFolder,
+        mimeType = mimeType.ifBlank { "video/mp4" },
+        sizeBytes = sizeBytes,
+        dateAddedSec = dateAddedSec,
+        dateModifiedSec = dateAddedSec,
+        isFavorite = isFavorite,
+        mood = mood,
+        rating = rating,
+        trackKey = contentUri
+    )
+}
+
+internal fun ActiveYouTubeSession.toUnifiedMiniSong(): Song {
+    val stableId = -(0x5000_0000_0000L + (video.id.hashCode().toLong() and 0x0FFF_FFFF_FFFFL))
+    val resolvedDuration = durationMs
+        .coerceAtLeast(video.durationSec * 1000L)
+        .coerceAtLeast(YouTubeSessionController.parseDurationMs(video.durationText))
+    return Song(
+        id = stableId,
+        title = video.title,
+        artist = video.channelName.ifBlank { "YouTube" },
+        album = "YouTube",
+        albumId = -950L,
+        artistId = -950L,
+        durationMs = resolvedDuration,
+        contentUri = "youtube://${video.id}",
+        filePath = "",
+        folderPath = "/YouTube",
+        folderName = "YouTube",
+        mimeType = "audio/mpeg",
+        sizeBytes = 0L,
+        dateAddedSec = 0L,
+        dateModifiedSec = 0L,
+        isFavorite = isLiked,
+        trackKey = "youtube://${video.id}"
+    )
+}
+
+private enum class ActivePipTarget {
+    NONE,
+    DEDICATED_VIDEO,
+    SHARED_LIBRARY_VIDEO,
+    AUDIO_LYRICS,
+    AUDIO_ARTWORK
+}
+
 private data class PipParamsSnapshot(
     val hasVideo: Boolean,
     val isPlaying: Boolean,
     val aspectRatio: Float,
     val sourceRect: Rect?,
-    val enablePipOnMinimize: Boolean = true
+    val enablePipOnMinimize: Boolean = true,
+    val hasAudioPip: Boolean = false
 )
 
 class MainActivity : ComponentActivity() {
@@ -305,20 +487,46 @@ class MainActivity : ComponentActivity() {
     private val viewModel: MikaViewModel by viewModels()
     private val lastInteractionElapsedMs = mutableLongStateOf(SystemClock.elapsedRealtime())
     private var notificationTapEvent by mutableStateOf<Pair<NotificationTapAction, Long>?>(null)
+    private var notificationSheetEvent by mutableStateOf<Pair<NotificationSheetCommand, Long>?>(null)
     private var isInPipState by mutableStateOf(false)
     private var wasFullScreenBeforePip: Boolean? = null
     private var isPipReceiverRegistered = false
 
     private val fullScreenVideoBounds = MutableStateFlow<Rect?>(null)
-    private val miniVideoBounds = MutableStateFlow<Rect?>(null)
-    private val miniVideoVisible = MutableStateFlow(false)
+
+    private fun resolveActivePipTarget(
+        vs: VideoPlaybackUiState = viewModel.videoState.value,
+        ps: PlaybackUiState = viewModel.playbackState.value,
+        enabledPipModes: Set<PipContentMode> = viewModel.settings.value.enabledPipModes,
+        hasLyrics: Boolean = !viewModel.currentLyrics.value?.lines.isNullOrEmpty()
+    ): ActivePipTarget = when {
+        vs.currentVideo != null -> ActivePipTarget.DEDICATED_VIDEO
+        ps.currentSong?.isVideoTrack() == true && !vs.isFullScreenOpen -> ActivePipTarget.SHARED_LIBRARY_VIDEO
+        ps.currentSong != null -> when {
+            PipContentMode.LYRICS in enabledPipModes &&
+                (hasLyrics || PipContentMode.ARTWORK !in enabledPipModes) -> ActivePipTarget.AUDIO_LYRICS
+            PipContentMode.ARTWORK in enabledPipModes -> ActivePipTarget.AUDIO_ARTWORK
+            else -> ActivePipTarget.NONE
+        }
+        else -> ActivePipTarget.NONE
+    }
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                ACTION_PIP_PREV -> viewModel.videoPlaybackController.skipPrevious()
-                ACTION_PIP_PLAY_PAUSE -> viewModel.videoPlaybackController.togglePlayPause()
-                ACTION_PIP_NEXT -> viewModel.videoPlaybackController.skipNext()
+            when (resolveActivePipTarget()) {
+                ActivePipTarget.DEDICATED_VIDEO -> when (intent?.action) {
+                    ACTION_PIP_PREV -> viewModel.skipSharedQueueFromFullVideo(-1)
+                    ACTION_PIP_PLAY_PAUSE -> viewModel.videoPlaybackController.togglePlayPause()
+                    ACTION_PIP_NEXT -> viewModel.skipSharedQueueFromFullVideo(1)
+                }
+                ActivePipTarget.SHARED_LIBRARY_VIDEO,
+                ActivePipTarget.AUDIO_LYRICS,
+                ActivePipTarget.AUDIO_ARTWORK -> when (intent?.action) {
+                    ACTION_PIP_PREV -> viewModel.playbackController.skipPrevious()
+                    ACTION_PIP_PLAY_PAUSE -> viewModel.playbackController.togglePlayPause()
+                    ACTION_PIP_NEXT -> viewModel.playbackController.skipNext()
+                }
+                ActivePipTarget.NONE -> Unit
             }
         }
     }
@@ -332,6 +540,14 @@ class MainActivity : ComponentActivity() {
         MikaPlaybackService.parseNotificationTapAction(intent)?.let { action ->
             notificationTapEvent = action to SystemClock.elapsedRealtimeNanos()
         }
+        when (intent?.getStringExtra(MikaPlaybackService.EXTRA_NOTIFICATION_SHEET_ACTION)) {
+            "SLEEP_TIMER" -> {
+                notificationSheetEvent = NotificationSheetCommand.OPEN_SLEEP_TIMER to SystemClock.elapsedRealtimeNanos()
+            }
+            "ADD_TO_PLAYLIST" -> {
+                notificationSheetEvent = NotificationSheetCommand.OPEN_ADD_TO_PLAYLIST to SystemClock.elapsedRealtimeNanos()
+            }
+        }
     }
 
     private fun performAutoKillShutdown() {
@@ -340,11 +556,31 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        MikaStartupProfiler.markActivityOnCreateStart()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         markActivityInteraction()
         handleNotificationTapIntent(intent)
         handleIncomingMediaIntent(intent)
+        val decorView = window?.decorView
+        if (decorView != null) {
+            val observer = decorView.viewTreeObserver
+            if (observer.isAlive) {
+                observer.addOnDrawListener(object : ViewTreeObserver.OnDrawListener {
+                    private var fired = false
+                    override fun onDraw() {
+                        if (fired) return
+                        fired = true
+                        viewModel.onFirstFrameRendered()
+                        decorView.post {
+                            if (decorView.viewTreeObserver.isAlive) {
+                                decorView.viewTreeObserver.removeOnDrawListener(this)
+                            }
+                        }
+                    }
+                })
+            }
+        }
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -363,24 +599,47 @@ class MainActivity : ComponentActivity() {
                         viewModel.videoState
                             .map { Triple(it.currentVideo?.id, it.isPlaying, it.isFullScreenOpen) }
                             .distinctUntilChanged(),
-                        viewModel.videoAspectRatio,
-                        combine(fullScreenVideoBounds, miniVideoBounds, miniVideoVisible) { fullB, miniB, miniV ->
-                            Triple(fullB, miniB, miniV)
+                        viewModel.playbackState
+                            .map { Triple(it.currentSong != null, it.currentSong?.isVideoTrack() == true, it.isPlaying) }
+                            .distinctUntilChanged(),
+                        combine(viewModel.videoAspectRatio, viewModel.playbackVideoAspectRatio) { vRatio, pRatio ->
+                            vRatio to pRatio
                         },
-                        viewModel.settings.map { it.enablePipOnMinimize }.distinctUntilChanged()
-                    ) { (videoId, isPlaying, isFullScreen), ratio, boundsTuple, enablePipOnMinimize ->
-                        val (fullBounds, miniBounds, miniVisible) = boundsTuple
+                        combine(
+                            fullScreenVideoBounds,
+                            viewModel.currentLyrics.map { !it?.lines.isNullOrEmpty() }.distinctUntilChanged()
+                        ) { bounds, hasLyrics -> bounds to hasLyrics },
+                        viewModel.settings
+                            .map { it.enablePipOnMinimize to it.enabledPipModes }
+                            .distinctUntilChanged()
+                    ) { (videoId, videoPlaying, isFullScreen), (hasAudioSong, hasSharedVideo, sharedPlaying), (vRatio, pRatio), (fullBounds, hasLyrics), (enablePipOnMinimize, enabledPipModes) ->
+                        val hasDedicated = videoId != null
+                        val hasAnyVideo = hasDedicated || (hasSharedVideo && !isFullScreen)
+                        val allowAudioPip = !hasAnyVideo && hasAudioSong &&
+                            (PipContentMode.LYRICS in enabledPipModes || PipContentMode.ARTWORK in enabledPipModes)
+                        val isAnyPlaying = if (hasDedicated) videoPlaying else sharedPlaying
+                        val ratio = when {
+                            hasDedicated -> vRatio
+                            hasAnyVideo -> pRatio
+                            else -> 1f
+                        }
+                        val allowVideoMinimize = enablePipOnMinimize || PipContentMode.VIDEO in enabledPipModes
+                        val autoEnterPip = when {
+                            hasAnyVideo -> allowVideoMinimize
+                            allowAudioPip -> true
+                            else -> false
+                        }
                         PipParamsSnapshot(
-                            hasVideo = videoId != null,
-                            isPlaying = isPlaying,
+                            hasVideo = hasAnyVideo,
+                            isPlaying = isAnyPlaying,
                             aspectRatio = ratio,
                             sourceRect = when {
-                                videoId == null -> null
-                                isFullScreen -> fullBounds
-                                miniVisible -> miniBounds
+                                !hasAnyVideo -> null
+                                hasDedicated && isFullScreen -> fullBounds
                                 else -> null
                             },
-                            enablePipOnMinimize = enablePipOnMinimize
+                            enablePipOnMinimize = autoEnterPip,
+                            hasAudioPip = allowAudioPip
                         )
                     }.distinctUntilChanged().collect { snapshot ->
                         updatePictureInPictureParams(snapshot)
@@ -389,20 +648,23 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
         setContent {
+            val windowSizeClass = calculateWindowSizeClass(this)
             MikaAppRoot(
                 viewModel = viewModel,
                 lastInteractionElapsedMs = lastInteractionElapsedMs.longValue,
                 notificationTapEvent = notificationTapEvent,
+                notificationSheetEvent = notificationSheetEvent,
                 isInPipMode = isInPipState,
+                windowWidthSizeClass = windowSizeClass.widthSizeClass,
                 onEnterPip = ::enterVideoPipMode,
                 onFullScreenVideoBoundsChanged = { fullScreenVideoBounds.value = it },
-                onMiniVideoBoundsChanged = { miniVideoBounds.value = it },
-                onMiniVideoVisibleChanged = { miniVideoVisible.value = it },
                 onTouchActivity = ::markActivityInteraction,
                 onAutoCloseInactiveApp = ::performAutoKillShutdown
             )
         }
+        MikaStartupProfiler.markActivityOnCreateEnd()
     }
 
     private fun registerPipActionReceiver() {
@@ -482,11 +744,12 @@ class MainActivity : ComponentActivity() {
             }
         }
         val maxActions = runCatching { maxNumPictureInPictureActions }.getOrDefault(3)
-        val actions = selectPipActionKinds(snapshot.hasVideo, maxActions)
+        val hasAnyPip = snapshot.hasVideo || snapshot.hasAudioPip
+        val actions = selectMediaPipActionKinds(hasAnyPip, maxActions)
             .map { buildPipRemoteAction(it, snapshot.isPlaying) }
         builder.setActions(actions)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(snapshot.hasVideo && snapshot.isPlaying && snapshot.enablePipOnMinimize)
+            builder.setAutoEnterEnabled(hasAnyPip && snapshot.isPlaying && snapshot.enablePipOnMinimize)
             builder.setSeamlessResizeEnabled(false)
         }
         return builder.build()
@@ -502,30 +765,40 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun currentPipSourceRect(vs: VideoPlaybackUiState): Rect? = when {
-        vs.currentVideo == null -> null
-        vs.isFullScreenOpen -> fullScreenVideoBounds.value
-        miniVideoVisible.value -> miniVideoBounds.value
+        vs.currentVideo != null && vs.isFullScreenOpen -> fullScreenVideoBounds.value
         else -> null
     }
 
     private fun enterVideoPipMode() {
         val vs = viewModel.videoState.value
-        if (vs.currentVideo == null) return
+        val ps = viewModel.playbackState.value
+        val target = resolveActivePipTarget(vs, ps)
+        if (target == ActivePipTarget.NONE) return
+        val isVideoTarget = target == ActivePipTarget.DEDICATED_VIDEO || target == ActivePipTarget.SHARED_LIBRARY_VIDEO
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
             !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
         ) {
-            MikaLogManager.log("PiP", "Picture-in-Picture not supported on this device; pausing video")
-            viewModel.videoPlaybackController.pause()
+            MikaLogManager.log("PiP", "Picture-in-Picture not supported on this device")
+            when (target) {
+                ActivePipTarget.DEDICATED_VIDEO -> viewModel.videoPlaybackController.pause()
+                ActivePipTarget.SHARED_LIBRARY_VIDEO -> viewModel.playbackController.pausePlayback()
+                ActivePipTarget.AUDIO_LYRICS, ActivePipTarget.AUDIO_ARTWORK, ActivePipTarget.NONE -> Unit
+            }
             return
         }
         if (isInPictureInPictureMode || isInPipState) return
 
-        wasFullScreenBeforePip = vs.isFullScreenOpen
+        wasFullScreenBeforePip = if (target == ActivePipTarget.DEDICATED_VIDEO) vs.isFullScreenOpen else null
         val snapshot = PipParamsSnapshot(
-            hasVideo = true,
-            isPlaying = vs.isPlaying,
-            aspectRatio = viewModel.videoAspectRatio.value,
-            sourceRect = currentPipSourceRect(vs)
+            hasVideo = isVideoTarget,
+            isPlaying = if (target == ActivePipTarget.DEDICATED_VIDEO) vs.isPlaying else ps.isPlaying,
+            aspectRatio = when (target) {
+                ActivePipTarget.DEDICATED_VIDEO -> viewModel.videoAspectRatio.value
+                ActivePipTarget.SHARED_LIBRARY_VIDEO -> viewModel.playbackVideoAspectRatio.value
+                ActivePipTarget.AUDIO_LYRICS, ActivePipTarget.AUDIO_ARTWORK, ActivePipTarget.NONE -> 1f
+            },
+            sourceRect = if (target == ActivePipTarget.DEDICATED_VIDEO) currentPipSourceRect(vs) else null,
+            hasAudioPip = !isVideoTarget
         )
         val entered = runCatching {
             enterPictureInPictureMode(buildVideoPipParams(snapshot))
@@ -534,19 +807,40 @@ class MainActivity : ComponentActivity() {
         }.getOrDefault(false)
 
         if (!entered) {
-            MikaLogManager.log("PiP", "enterPictureInPictureMode returned false; pausing video")
-            viewModel.videoPlaybackController.pause()
+            MikaLogManager.log("PiP", "enterPictureInPictureMode returned false")
+            when (target) {
+                ActivePipTarget.DEDICATED_VIDEO -> viewModel.videoPlaybackController.pause()
+                ActivePipTarget.SHARED_LIBRARY_VIDEO -> viewModel.playbackController.pausePlayback()
+                ActivePipTarget.AUDIO_LYRICS, ActivePipTarget.AUDIO_ARTWORK, ActivePipTarget.NONE -> Unit
+            }
         }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         val vs = viewModel.videoState.value
+        val ps = viewModel.playbackState.value
+        val curSettings = viewModel.settings.value
+        val target = resolveActivePipTarget(vs, ps, curSettings.enabledPipModes)
+        val targetPlaying = when (target) {
+            ActivePipTarget.DEDICATED_VIDEO -> vs.isPlaying
+            ActivePipTarget.SHARED_LIBRARY_VIDEO,
+            ActivePipTarget.AUDIO_LYRICS,
+            ActivePipTarget.AUDIO_ARTWORK -> ps.isPlaying
+            ActivePipTarget.NONE -> false
+        }
+        val isAutoEnterAllowed = when (target) {
+            ActivePipTarget.DEDICATED_VIDEO,
+            ActivePipTarget.SHARED_LIBRARY_VIDEO -> curSettings.enablePipOnMinimize || PipContentMode.VIDEO in curSettings.enabledPipModes
+            ActivePipTarget.AUDIO_LYRICS,
+            ActivePipTarget.AUDIO_ARTWORK -> true
+            ActivePipTarget.NONE -> false
+        }
         if (!isInPictureInPictureMode &&
             !isInPipState &&
-            vs.currentVideo != null &&
-            vs.isPlaying &&
-            viewModel.settings.value.enablePipOnMinimize
+            target != ActivePipTarget.NONE &&
+            targetPlaying &&
+            isAutoEnterAllowed
         ) {
             enterVideoPipMode()
         }
@@ -557,22 +851,41 @@ class MainActivity : ComponentActivity() {
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        viewModel.videoPlaybackController.clearCurrentSurface("onPictureInPictureModeChanged($isInPictureInPictureMode)")
+        viewModel.playbackController.clearVideoSurface("onPictureInPictureModeChanged($isInPictureInPictureMode)")
         isInPipState = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
-            if (wasFullScreenBeforePip == null) {
+            if (wasFullScreenBeforePip == null && viewModel.videoState.value.currentVideo != null) {
                 wasFullScreenBeforePip = viewModel.videoState.value.isFullScreenOpen
             }
         } else {
             val closedFromPip = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             if (closedFromPip) {
-                MikaLogManager.log("PiP", "PiP dismissed by user; pausing video")
-                viewModel.videoPlaybackController.pause()
+                when (resolveActivePipTarget()) {
+                    ActivePipTarget.DEDICATED_VIDEO -> {
+                        MikaLogManager.log("PiP", "PiP dismissed by user; pausing video")
+                        viewModel.videoPlaybackController.pause()
+                    }
+                    ActivePipTarget.SHARED_LIBRARY_VIDEO -> {
+                        MikaLogManager.log("PiP", "PiP dismissed by user; pausing video")
+                        viewModel.playbackController.pausePlayback()
+                    }
+                    ActivePipTarget.AUDIO_LYRICS, ActivePipTarget.AUDIO_ARTWORK, ActivePipTarget.NONE -> Unit
+                }
             }
             wasFullScreenBeforePip?.let { restoreFullScreen ->
-                viewModel.videoPlaybackController.setFullScreen(restoreFullScreen)
+                if (viewModel.videoState.value.currentVideo != null) {
+                    viewModel.videoPlaybackController.setFullScreen(restoreFullScreen)
+                }
             }
             wasFullScreenBeforePip = null
         }
+        viewModel.videoPlaybackController.logAttachedSurfaceCount("afterOnPipChanged($isInPictureInPictureMode)")
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        viewModel.videoPlaybackController.logAttachedSurfaceCount("onConfigurationChanged(orientation=${newConfig.orientation})")
     }
 
     override fun onStart() {
@@ -589,7 +902,21 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         markActivityInteraction()
-        viewModel.syncAudioPermissionOnResume(MediaScanner.hasAudioPermission(this))
+        viewModel.syncMediaPermissionsOnResume(
+            audioGranted = MediaScanner.hasAudioPermission(this),
+            videoGranted = MediaScanner.hasVideoPermission(this)
+        )
+        viewModel.videoPlaybackController.logAttachedSurfaceCount("onResume")
+    }
+
+    override fun onPause() {
+        if (!isInPictureInPictureMode && !isInPipState) {
+            viewModel.videoPlaybackController.clearCurrentSurface("onPause")
+            viewModel.playbackController.clearVideoSurface("onPause")
+        } else {
+            viewModel.videoPlaybackController.logAttachedSurfaceCount("onPause(inPip)")
+        }
+        super.onPause()
     }
 
     override fun onStop() {
@@ -603,6 +930,10 @@ class MainActivity : ComponentActivity() {
         if (shouldPauseVideo) {
             MikaLogManager.log("PiP", "Activity stopped outside PiP; pausing video")
             viewModel.videoPlaybackController.pause()
+        }
+        if (!isInPictureInPictureMode) {
+            viewModel.videoPlaybackController.clearCurrentSurface("onStop")
+            viewModel.playbackController.clearVideoSurface("onStop")
         }
     }
 
@@ -639,11 +970,11 @@ fun MikaAppRoot(
     viewModel: MikaViewModel,
     lastInteractionElapsedMs: Long = SystemClock.elapsedRealtime(),
     notificationTapEvent: Pair<NotificationTapAction, Long>? = null,
+    notificationSheetEvent: Pair<NotificationSheetCommand, Long>? = null,
     isInPipMode: Boolean = false,
+    windowWidthSizeClass: WindowWidthSizeClass? = null,
     onEnterPip: (() -> Unit)? = null,
     onFullScreenVideoBoundsChanged: (Rect?) -> Unit = {},
-    onMiniVideoBoundsChanged: (Rect?) -> Unit = {},
-    onMiniVideoVisibleChanged: (Boolean) -> Unit = {},
     onTouchActivity: () -> Unit = {},
     onAutoCloseInactiveApp: () -> Unit = {}
 ) {
@@ -651,7 +982,37 @@ fun MikaAppRoot(
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
 
+    val appInstance = context.applicationContext as? MikaApplication
+    var fallbackYouTubeModule by remember { mutableStateOf<YouTubeModule?>(null) }
+    val resolveYouTubeModule: () -> YouTubeModule = {
+        appInstance?.youTubeModule
+            ?: fallbackYouTubeModule
+            ?: YouTubeModule(context.applicationContext).also { fallbackYouTubeModule = it }
+    }
+    val activeMiniSourceFlow = remember(appInstance) {
+        appInstance?.activeMiniMediaSource ?: MutableStateFlow(ActiveMiniMediaSource.NONE)
+    }
+    val isYouTubeReadyFlow = remember(appInstance) {
+        appInstance?.isYouTubeInitialized ?: MutableStateFlow(false)
+    }
+    val isYouTubeReady by isYouTubeReadyFlow.collectAsStateWithLifecycle()
+    val preferredMiniSource by activeMiniSourceFlow.collectAsStateWithLifecycle()
+    val youTubeSession by if (isYouTubeReady || fallbackYouTubeModule != null) {
+        resolveYouTubeModule().sessionController.session.collectAsStateWithLifecycle()
+    } else {
+        remember { mutableStateOf(null) }
+    }
+    val songActionViewModel: SongActionViewModel = viewModel()
+    val songActionState by songActionViewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(viewModel) {
+        withFrameNanos { }
+        MikaStartupProfiler.markFirstComposeRendered()
+        viewModel.onFirstFrameRendered()
+    }
+
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val activeSoundControl by viewModel.activeSoundControl.collectAsStateWithLifecycle()
     val artworkColors by viewModel.currentArtworkColors.collectAsStateWithLifecycle()
     val brightArtworkColors by viewModel.currentBrightArtworkColors.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
@@ -659,6 +1020,7 @@ fun MikaAppRoot(
     val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val hasAudioPermission by viewModel.hasAudioPermission.collectAsStateWithLifecycle()
+    val hasVideoPermission by viewModel.hasVideoPermission.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
     val allSongs by viewModel.sortedSongs.collectAsStateWithLifecycle()
     val librarySongs by viewModel.librarySongs.collectAsStateWithLifecycle()
@@ -671,13 +1033,14 @@ fun MikaAppRoot(
     val favoriteSongIds by viewModel.favoriteSongIds.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val sortedPlaylists by viewModel.sortedPlaylists.collectAsStateWithLifecycle()
+    val smartPlaylists by viewModel.smartPlaylists.collectAsStateWithLifecycle()
+    val unifiedPlaylists by viewModel.unifiedPlaylists.collectAsStateWithLifecycle()
+    val allPlaylistNamesLowercase by viewModel.allPlaylistNamesLowercase.collectAsStateWithLifecycle()
+    val smartScopeOptions by viewModel.smartScopeOptions.collectAsStateWithLifecycle()
     val recentPlaylists by viewModel.recentlyPlayedPlaylists.collectAsStateWithLifecycle()
     val trashedSongs by viewModel.trashedSongs.collectAsStateWithLifecycle()
     val hiddenSongs by viewModel.hiddenSongs.collectAsStateWithLifecycle()
     val hiddenVideos by viewModel.hiddenVideos.collectAsStateWithLifecycle()
-    val libraryStats by viewModel.libraryStats.collectAsStateWithLifecycle()
-    val listeningAnalytics by viewModel.listeningAnalytics.collectAsStateWithLifecycle()
-    val playHistory by viewModel.playHistory.collectAsStateWithLifecycle()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
     val artists by viewModel.artists.collectAsStateWithLifecycle()
     val genres by viewModel.genres.collectAsStateWithLifecycle()
@@ -688,19 +1051,9 @@ fun MikaAppRoot(
     val folderSortField by viewModel.folderSortField.collectAsStateWithLifecycle()
     val folderSortDirection by viewModel.folderSortDirection.collectAsStateWithLifecycle()
     val selectedSongIds by viewModel.selectedSongIds.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
-    val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
     val currentLyrics by viewModel.currentLyrics.collectAsStateWithLifecycle()
-    val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsStateWithLifecycle()
-    val cacheBreakdown by viewModel.cacheBreakdown.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
-    val availableFolders by viewModel.availableDeviceFolders.collectAsStateWithLifecycle()
-    val availableVideoFolders by viewModel.availableVideoFolders.collectAsStateWithLifecycle()
     val transferProgress by viewModel.transferProgress.collectAsStateWithLifecycle()
-    val localBackups by viewModel.localBackups.collectAsStateWithLifecycle()
-    val pendingBackupPreview by viewModel.pendingBackupPreview.collectAsStateWithLifecycle()
-    val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
     val videoState by viewModel.videoState.collectAsStateWithLifecycle()
     val videoAspectRatio by viewModel.videoAspectRatio.collectAsStateWithLifecycle()
     val hasMeasuredVideoAspectRatio by viewModel.hasMeasuredVideoAspectRatio.collectAsStateWithLifecycle()
@@ -713,17 +1066,15 @@ fun MikaAppRoot(
     val isLoadingVideos by viewModel.isLoadingVideos.collectAsStateWithLifecycle()
     val videoSortField by viewModel.videoSortField.collectAsStateWithLifecycle()
     val videoSortDirection by viewModel.videoSortDirection.collectAsStateWithLifecycle()
-    val trackWaveform by viewModel.trackWaveform.collectAsStateWithLifecycle()
-    val duplicateGroups by viewModel.duplicateGroups.collectAsStateWithLifecycle()
-    val isScanningDuplicates by viewModel.isScanningDuplicates.collectAsStateWithLifecycle()
     val pendingSystemTrashRequest by viewModel.pendingSystemTrashRequest.collectAsStateWithLifecycle()
+    val pendingTagWriteRequest by viewModel.pendingTagWriteRequest.collectAsStateWithLifecycle()
+    val legacyCustomCoversCount by viewModel.legacyCustomCoversCount.collectAsStateWithLifecycle()
+    val legacyCustomCoversFailed by viewModel.legacyCustomCoversFailed.collectAsStateWithLifecycle()
     val pendingSystemVideoTrashRequest by viewModel.pendingSystemVideoTrashRequest.collectAsStateWithLifecycle()
     val pendingSystemVideoDeleteRequest by viewModel.pendingSystemVideoDeleteRequest.collectAsStateWithLifecycle()
     val pendingSystemTransferDeleteRequest by viewModel.pendingSystemTransferDeleteRequest.collectAsStateWithLifecycle()
     val pendingSystemWriteRequest by viewModel.pendingSystemWriteRequest.collectAsStateWithLifecycle()
     val trashedVideos by viewModel.trashedVideos.collectAsStateWithLifecycle()
-
-    val playHistorySongs by viewModel.playHistorySongs.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusMessage) {
@@ -736,6 +1087,18 @@ fun MikaAppRoot(
         playbackState.errorMessage?.let {
             snackbarHostState.showSnackbar(it)
             viewModel.playbackController.clearError()
+        }
+    }
+    LaunchedEffect(viewModel) {
+        viewModel.undoSnackbarEvents.collect { event ->
+            val result = snackbarHostState.showSnackbar(
+                message = event.message,
+                actionLabel = event.actionLabel,
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                event.onUndo()
+            }
         }
     }
 
@@ -766,23 +1129,26 @@ fun MikaAppRoot(
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
-        val granted = grants[MediaScanner.requiredAudioPermission()] == true ||
+        val audioGranted = grants[MediaScanner.requiredAudioPermission()] == true ||
             MediaScanner.hasAudioPermission(context)
-        viewModel.onPermissionChanged(granted)
+        val videoGranted = grants[MediaScanner.requiredVideoPermission()] == true ||
+            MediaScanner.hasVideoPermission(context)
+        viewModel.onPermissionChanged(audioGranted)
+        viewModel.onVideoPermissionChanged(videoGranted)
     }
 
     val requestAudioPermissions = {
         val perms = buildList {
-            add(MediaScanner.requiredAudioPermission())
+            addAll(MediaScanner.requiredMediaPermissions())
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
-        }.toTypedArray()
+        }.distinct().toTypedArray()
         audioPermissionLauncher.launch(perms)
     }
 
     LaunchedEffect(Unit) {
-        if (!hasAudioPermission) {
+        if (!hasAudioPermission || !hasVideoPermission) {
             requestAudioPermissions()
         }
     }
@@ -838,10 +1204,14 @@ fun MikaAppRoot(
             coroutineScope.launch {
                 val savedUri = withContext(Dispatchers.IO) {
                     runCatching {
+                        val bgDir = CacheStorage.backgroundsDir(context)
+                        bgDir.listFiles()
+                            ?.filter { it.name.startsWith("player_bg_custom_") }
+                            ?.forEach { it.delete() }
                         context.filesDir.listFiles()
                             ?.filter { it.name.startsWith("player_bg_custom_") }
                             ?.forEach { it.delete() }
-                        val destFile = File(context.filesDir, "player_bg_custom_${System.currentTimeMillis()}.jpg")
+                        val destFile = File(bgDir, "player_bg_custom_${System.currentTimeMillis()}.jpg")
                         context.contentResolver.openInputStream(uri)?.use { input ->
                             destFile.outputStream().use { output -> input.copyTo(output) }
                         }
@@ -911,6 +1281,39 @@ fun MikaAppRoot(
             }
         } else {
             viewModel.completeSystemTrashRequest(true)
+        }
+    }
+
+    val tagWritePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.completePendingTagWriteRequest(result.resultCode == Activity.RESULT_OK)
+    }
+
+    LaunchedEffect(pendingTagWriteRequest) {
+        val req = pendingTagWriteRequest ?: return@LaunchedEffect
+        val mediaUris = req.uris.filter { it.scheme == "content" }
+        if (mediaUris.isEmpty()) {
+            viewModel.completePendingTagWriteRequest(false)
+            return@LaunchedEffect
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val pi = MediaStore.createWriteRequest(context.contentResolver, mediaUris)
+                tagWritePermissionLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+            }.onFailure {
+                viewModel.completePendingTagWriteRequest(false)
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && req.recoverable != null) {
+            runCatching {
+                tagWritePermissionLauncher.launch(
+                    IntentSenderRequest.Builder(req.recoverable.userAction.actionIntent.intentSender).build()
+                )
+            }.onFailure {
+                viewModel.completePendingTagWriteRequest(false)
+            }
+        } else {
+            viewModel.completePendingTagWriteRequest(false)
         }
     }
 
@@ -1014,7 +1417,7 @@ fun MikaAppRoot(
     val playerSpringSpec = remember {
         spring<Float>(
             dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
+            stiffness = Spring.StiffnessMediumLow
         )
     }
     fun openFullPlayer() {
@@ -1025,7 +1428,6 @@ fun MikaAppRoot(
     }
 
     var showQueueSheet by remember { mutableStateOf(false) }
-    var showEqualizerSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var showSpeedPitchSheet by remember { mutableStateOf(false) }
     var showPlayerBackgroundDialog by remember { mutableStateOf(false) }
@@ -1037,7 +1439,6 @@ fun MikaAppRoot(
     var videosScrollToTopTrigger by remember { mutableIntStateOf(0) }
     var showSoundControlFromPlayer by rememberSaveable { mutableStateOf(false) }
     var activeSortSheet by remember { mutableStateOf<ActiveSortSheet?>(null) }
-    var actionSong by remember { mutableStateOf<Song?>(null) }
     var infoSong by remember { mutableStateOf<Song?>(null) }
     var rateMoodSong by remember { mutableStateOf<Song?>(null) }
     var rateMoodVideo by remember { mutableStateOf<VideoItem?>(null) }
@@ -1051,15 +1452,31 @@ fun MikaAppRoot(
     var customTransferTreeUri by remember { mutableStateOf<String?>(null) }
     var customTransferTreeLabel by remember { mutableStateOf<String?>(null) }
     var returnToFullPlayerAfterVideoExit by remember { mutableStateOf(false) }
-    var isFloatingMiniPlayerManuallyEnabled by rememberSaveable { mutableStateOf(false) }
     var showFloatingOverlayMiniPlayer by remember { mutableStateOf(false) }
     var listArtworkViewerSong by remember { mutableStateOf<Song?>(null) }
     var isVideoSelectionActive by remember { mutableStateOf(false) }
+    var showCreateSmartPlaylist by remember { mutableStateOf(false) }
+    var editingSmartPlaylist by remember { mutableStateOf<SmartPlaylist?>(null) }
+    var cachedExitVideoState by remember { mutableStateOf<VideoPlaybackUiState?>(null) }
+
+    val isFullVideoActive = !isInPipMode && videoState.currentVideo != null && videoState.isFullScreenOpen
+    LaunchedEffect(isFullVideoActive, videoState) {
+        if (isFullVideoActive) {
+            cachedExitVideoState = videoState
+        } else if (cachedExitVideoState != null) {
+            delay(250L)
+            cachedExitVideoState = null
+        }
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.openFullPlayerRequests.collect {
             showFloatingOverlayMiniPlayer = false
-            openFullPlayer()
+            if (isFullVideoActive || cachedExitVideoState != null) {
+                playerExpansion.snapTo(1f)
+            } else {
+                openFullPlayer()
+            }
         }
     }
 
@@ -1090,10 +1507,50 @@ fun MikaAppRoot(
         }
     }
 
+    LaunchedEffect(notificationSheetEvent) {
+        val cmd = notificationSheetEvent?.first ?: return@LaunchedEffect
+        when (cmd) {
+            NotificationSheetCommand.OPEN_SLEEP_TIMER -> {
+                showFloatingOverlayMiniPlayer = false
+                showSleepTimerSheet = true
+            }
+            NotificationSheetCommand.OPEN_ADD_TO_PLAYLIST -> {
+                val songId = playbackState.currentSong?.id
+                if (songId != null && songId > 0L) {
+                    showFloatingOverlayMiniPlayer = false
+                    playlistSongIdsToAdd = listOf(songId)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(appInstance) {
+        appInstance?.notificationSheetCommands?.collect { cmd ->
+            when (cmd) {
+                NotificationSheetCommand.OPEN_SLEEP_TIMER -> {
+                    showFloatingOverlayMiniPlayer = false
+                    showSleepTimerSheet = true
+                }
+                NotificationSheetCommand.OPEN_ADD_TO_PLAYLIST -> {
+                    val songId = playbackState.currentSong?.id
+                    if (songId != null && songId > 0L) {
+                        showFloatingOverlayMiniPlayer = false
+                        playlistSongIdsToAdd = listOf(songId)
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(appInstance) {
+        appInstance?.serviceFeedbackMessages?.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
     LaunchedEffect(videoState.currentVideo) {
         if (videoState.currentVideo == null) {
             returnToFullPlayerAfterVideoExit = false
-            isFloatingMiniPlayerManuallyEnabled = false
         }
     }
 
@@ -1158,7 +1615,9 @@ fun MikaAppRoot(
             }
             TrackSwipeAction.SONG_INFO -> infoSong = song
             TrackSwipeAction.EDIT_TAGS -> tagEditorSongs = listOf(song)
-            TrackSwipeAction.SET_AS_RINGTONE -> viewModel.setAsRingtone(song, openWriteSettingsForRingtone)
+            TrackSwipeAction.SET_AS_RINGTONE -> {
+                viewModel.setAsRingtone(song = song, onNeedWritePermission = openWriteSettingsForRingtone)
+            }
             TrackSwipeAction.HIDE -> {
                 if (isQueueContext && queueIndex >= 0) {
                     viewModel.playbackController.removeFromQueue(queueIndex)
@@ -1200,6 +1659,11 @@ fun MikaAppRoot(
         executeTrackOrQueueSwipe(song, action, false, -1)
     }
 
+    val openSongActionWindow: (Song) -> Unit = { target ->
+        val liveSong = rawSongs.firstOrNull { it.id == target.id } ?: target
+        songActionViewModel.openForSong(liveSong) { s -> viewModel.getSongDominantColorArgb(s) }
+    }
+
     val openFullLyricsForSong: (Song) -> Unit = { song ->
         if (playbackState.currentSong?.id != song.id) {
             viewModel.playSong(song, allSongs)
@@ -1209,19 +1673,30 @@ fun MikaAppRoot(
     }
 
     val playCollection: (CollectionType) -> Unit = { type ->
-        val tracks = when (type) {
-            CollectionType.FAVORITES -> favorites
-            CollectionType.LYRICS -> lyricsSongs
-            CollectionType.RECENTLY_PLAYED -> recentlyPlayed
-            CollectionType.MOST_PLAYED -> mostPlayed
-            CollectionType.RECENTLY_ADDED -> recentlyAdded
-            CollectionType.HISTORY -> playHistorySongs
-        }
-        if (tracks.isNotEmpty()) {
-            viewModel.playAll(tracks, false)
-        } else {
+        if (type == CollectionType.HISTORY) {
             coroutineScope.launch {
-                snackbarHostState.showSnackbar("No tracks in ${type.title} yet")
+                val tracks = viewModel.playHistorySongs.value.ifEmpty { recentlyPlayed }
+                if (tracks.isNotEmpty()) {
+                    viewModel.playAll(tracks, false)
+                } else {
+                    snackbarHostState.showSnackbar("No tracks in ${type.title} yet")
+                }
+            }
+        } else {
+            val tracks = when (type) {
+                CollectionType.FAVORITES -> favorites
+                CollectionType.LYRICS -> lyricsSongs
+                CollectionType.RECENTLY_PLAYED -> recentlyPlayed
+                CollectionType.MOST_PLAYED -> mostPlayed
+                CollectionType.RECENTLY_ADDED -> recentlyAdded
+                CollectionType.HISTORY -> emptyList()
+            }
+            if (tracks.isNotEmpty()) {
+                viewModel.playAll(tracks, false)
+            } else {
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("No tracks in ${type.title} yet")
+                }
             }
         }
     }
@@ -1232,6 +1707,8 @@ fun MikaAppRoot(
     val isOnFoldersRoute = navBackStackEntry?.destination?.hasRoute<MikaRoute.Folders>() == true
     val isOnPlaylistsRoute = navBackStackEntry?.destination?.hasRoute<MikaRoute.Playlists>() == true
     val isOnVideosRoute = navBackStackEntry?.destination?.hasRoute<MikaRoute.Videos>() == true
+    val isOnYouTubeRoute = navBackStackEntry?.destination?.hasRoute<MikaRoute.YouTube>() == true
+    val isOnYouTubeWatchRoute = navBackStackEntry?.destination?.hasRoute<MikaRoute.YouTubeWatch>() == true
     val isOnLyricsRoute = navBackStackEntry?.destination?.hasRoute<MikaRoute.Lyrics>() == true
     val isOnSoundControlRoute = navBackStackEntry?.destination?.hasRoute<MikaRoute.SoundControl>() == true
     val isOnWidgetSettingsRoute = navBackStackEntry?.destination?.hasRoute<MikaRoute.WidgetSettings>() == true
@@ -1242,7 +1719,7 @@ fun MikaAppRoot(
         navBackStackEntry?.destination == null
     val showBottomNav = !isInPipMode &&
         settings.showBottomNavBar &&
-        (isOnHomeRoute || isOnFoldersRoute || isOnLibraryRoute || isOnPlaylistsRoute || isOnVideosRoute) &&
+        (isOnHomeRoute || isOnFoldersRoute || isOnLibraryRoute || isOnPlaylistsRoute || isOnVideosRoute || isOnYouTubeRoute) &&
         selectedSongIds.isEmpty() &&
         !isVideoSelectionActive
 
@@ -1254,7 +1731,10 @@ fun MikaAppRoot(
 
     LaunchedEffect(videoState.isFullScreenOpen) {
         if (videoState.isFullScreenOpen && playerExpansion.value > 0f) {
-            playerExpansion.snapTo(0f)
+            delay(240L)
+            if (videoState.isFullScreenOpen) {
+                playerExpansion.snapTo(0f)
+            }
         }
     }
 
@@ -1265,13 +1745,12 @@ fun MikaAppRoot(
     }
 
     val hasBlockingModalSheet = showQueueSheet ||
-        showEqualizerSheet ||
         showSleepTimerSheet ||
         showSpeedPitchSheet ||
         showPlayerBackgroundDialog ||
         showBottomNavCustomizer ||
         activeSortSheet != null ||
-        actionSong != null ||
+        songActionState.isAnyDialogVisible ||
         infoSong != null ||
         rateMoodSong != null ||
         rateMoodVideo != null ||
@@ -1281,7 +1760,9 @@ fun MikaAppRoot(
         playlistSongIdsToAdd != null ||
         folderTransferSongs != null ||
         folderTransferVideos != null ||
-        listArtworkViewerSong != null
+        listArtworkViewerSong != null ||
+        showCreateSmartPlaylist ||
+        editingSmartPlaylist != null
 
     BackHandler(enabled = drawerState.isOpen) {
         coroutineScope.launch { drawerState.close() }
@@ -1297,10 +1778,15 @@ fun MikaAppRoot(
         minimizeFullPlayer()
     }
 
+    val songPlayerAccentOverride = playbackState.currentSong?.customAccentArgb
+        ?.takeIf { it != 0L }
+        ?.let { Color(it.toInt()) }
+
     MikaTheme(
         settings = settings,
         artworkAccentPair = artworkColors,
-        autoAccentPair = brightArtworkColors
+        autoAccentPair = brightArtworkColors,
+        songPlayerAccentOverride = songPlayerAccentOverride
     ) {
         val onListArtworkGesture: (Song, ArtworkGestureAction, Int) -> Unit = { song, action, swipeDirection ->
             when (action) {
@@ -1325,7 +1811,11 @@ fun MikaAppRoot(
                     folderTransferSongs = listOf(song)
                 }
                 ArtworkGestureAction.INFO -> infoSong = song
-                ArtworkGestureAction.EQUALIZER -> showEqualizerSheet = true
+                ArtworkGestureAction.EQUALIZER -> {
+                    if (!isOnSoundControlRoute) {
+                        navController.navigate(MikaRoute.SoundControl) { launchSingleTop = true }
+                    }
+                }
                 ArtworkGestureAction.FAVORITE -> viewModel.toggleFavorite(song.id)
                 ArtworkGestureAction.SHARE -> viewModel.shareSong(context, song)
                 ArtworkGestureAction.SWITCH_TRACK -> {
@@ -1337,7 +1827,9 @@ fun MikaAppRoot(
                 }
             }
         }
-        CompositionLocalProvider(LocalMikaOnListArtworkGesture provides onListArtworkGesture) {
+        CompositionLocalProvider(
+            LocalMikaOnListArtworkGesture provides onListArtworkGesture
+        ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -1351,31 +1843,181 @@ fun MikaAppRoot(
                 }
         ) {
             val maxHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+            val effectiveWidthSizeClass = resolveEffectiveWidthSizeClass(windowWidthSizeClass, maxWidth)
+            val isDesktopMode = isDesktopModeActive(effectiveWidthSizeClass, isInPipMode)
+            val showCompactBottomNav = showBottomNav && !isDesktopMode
+            val showDesktopRail = isDesktopMode &&
+                !isOnLyricsRoute &&
+                !isOnSoundControlRoute &&
+                !isOnYouTubeWatchRoute
+
+            LaunchedEffect(isDesktopMode) {
+                if (isDesktopMode) {
+                    showFloatingOverlayMiniPlayer = false
+                }
+            }
+
+            val showSongSelectionDock = !isInPipMode &&
+                selectedSongIds.isNotEmpty() &&
+                !isOnLyricsRoute &&
+                !isOnSoundControlRoute &&
+                !isOnWidgetSettingsRoute &&
+                !isOnPlayerStyleRoute &&
+                !isOnBackupRoute
+            val hasAudioOrShared = playbackState.currentSong != null
+            val hasLocalVideo = videoState.currentVideo != null && !videoState.isFullScreenOpen
+            val hasYouTube = youTubeSession != null
+            val resolvedMiniSource = resolveUnifiedMiniSource(
+                preferredSource = preferredMiniSource,
+                hasAudioOrShared = hasAudioOrShared,
+                isAudioPlaying = playbackState.isPlaying,
+                hasLocalVideo = hasLocalVideo,
+                isLocalVideoPlaying = videoState.isPlaying,
+                hasYouTube = hasYouTube,
+                isYouTubePlaying = youTubeSession?.isPlaying == true
+            )
+            LaunchedEffect(resolvedMiniSource) {
+                if (resolvedMiniSource != preferredMiniSource) {
+                    appInstance?.setActiveMiniMediaSource(resolvedMiniSource)
+                }
+            }
+
+            val showUnifiedMini = !isDesktopMode &&
+                !isInPipMode &&
+                selectedSongIds.isEmpty() &&
+                !isVideoSelectionActive &&
+                !isOnLyricsRoute &&
+                !isOnYouTubeWatchRoute &&
+                showMiniPlayer &&
+                resolvedMiniSource != ActiveMiniMediaSource.NONE
+
+            var measuredBottomDockHeightPx by remember { mutableIntStateOf(0) }
+            val fallbackMiniHeight = if (settings.miniPlayerConfig.enableMicroMiniPlayer) {
+                78.dp
+            } else {
+                settings.miniPlayerConfig.heightDp.dp.coerceIn(56.dp, 120.dp) + 18.dp
+            }
+            val fallbackNavHeight = if (showCompactBottomNav) 82.dp else 0.dp
+            val fallbackBottomInset = (if (showUnifiedMini && !showSongSelectionDock) fallbackMiniHeight else 0.dp) +
+                (if (!showSongSelectionDock) fallbackNavHeight else 0.dp)
+            val measuredBottomInsetDp = with(density) { measuredBottomDockHeightPx.toDp() }
+            val miniPlayerBottomInset = when {
+                showSongSelectionDock -> 0.dp
+                !showUnifiedMini && !showCompactBottomNav -> 0.dp
+                measuredBottomDockHeightPx > 0 -> maxOf(measuredBottomInsetDp, fallbackBottomInset - 20.dp)
+                else -> fallbackBottomInset
+            }
+
+            val onNavigateBottomDest: (BottomNavDest) -> Unit = { dest ->
+                when (dest) {
+                    BottomNavDest.HOME -> {
+                        if (!isOnHomeRoute) {
+                            navController.navigate(MikaRoute.Home) {
+                                popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        } else {
+                            homeScrollToTopTrigger++
+                        }
+                    }
+                    BottomNavDest.FOLDERS -> {
+                        if (!isOnFoldersRoute) {
+                            navController.navigate(MikaRoute.Folders) {
+                                popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        } else {
+                            foldersScrollToTopTrigger++
+                        }
+                    }
+                    BottomNavDest.LIBRARY -> {
+                        if (!isOnLibraryRoute) {
+                            navController.navigate(MikaRoute.Library) {
+                                popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        } else {
+                            externalTabRetapTrigger++
+                        }
+                    }
+                    BottomNavDest.PLAYLISTS -> {
+                        if (!isOnPlaylistsRoute) {
+                            navController.navigate(MikaRoute.Playlists) {
+                                popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        } else {
+                            playlistsScrollToTopTrigger++
+                        }
+                    }
+                    BottomNavDest.VIDEOS -> {
+                        if (!isOnVideosRoute) {
+                            navController.navigate(MikaRoute.Videos) {
+                                popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        } else {
+                            videosScrollToTopTrigger++
+                        }
+                    }
+                    BottomNavDest.YOUTUBE -> {
+                        if (!isOnYouTubeRoute) {
+                            navController.navigate(MikaRoute.YouTube) {
+                                popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                }
+            }
+
+            val onSelectBottomLibraryTab: (MainTab) -> Unit = { tab ->
+                if (isOnLibraryRoute && selectedTab == tab) {
+                    externalTabRetapTrigger++
+                } else {
+                    viewModel.selectTab(tab)
+                    if (!isOnLibraryRoute) {
+                        navController.navigate(MikaRoute.Library) {
+                            popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    }
+                }
+            }
 
             val onDragExpansionDelta: (Float) -> Unit = { dyPx ->
-                val next = (playerExpansion.value - (dyPx / maxHeightPx)).coerceIn(0f, 1f)
+                val next = (playerExpansion.value - (dyPx / maxHeightPx.coerceAtLeast(1f))).coerceIn(0f, 1f)
                 coroutineScope.launch { playerExpansion.snapTo(next) }
             }
             val onDragExpansionEnd: (Float) -> Unit = { velocityY ->
+                val safeHeight = maxHeightPx.coerceAtLeast(1f)
+                val normalizedVelocity = (-velocityY / safeHeight).coerceIn(-6f, 6f)
                 val target = when {
-                    velocityY < -50f -> 1f
-                    velocityY > 50f -> 0f
-                    playerExpansion.value < 0.5f -> if (playerExpansion.value >= 0.03f) 1f else 0f
-                    else -> if (playerExpansion.value <= 0.965f) 0f else 1f
+                    velocityY < -420f -> 1f
+                    velocityY > 420f -> 0f
+                    playerExpansion.value >= 0.42f -> 1f
+                    else -> 0f
                 }
                 coroutineScope.launch {
                     playerExpansion.animateTo(
                         targetValue = target,
+                        initialVelocity = normalizedVelocity,
                         animationSpec = playerSpringSpec
                     )
                 }
             }
 
-            var miniPipScale by remember { mutableFloatStateOf(MINI_PIP_SCALE_MEDIUM) }
-            var miniPipCorner by remember { mutableStateOf(MiniPipCorner.BOTTOM_RIGHT) }
+            val actionDialogBlurModifier = if (
+                songActionState.isAnyDialogVisible && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            ) {
+                Modifier.blur(12.dp)
+            } else {
+                Modifier
+            }
 
             ModalNavigationDrawer(
                 drawerState = drawerState,
+                modifier = actionDialogBlurModifier,
                 gesturesEnabled = !isInPipMode &&
                     settings.swipeToOpenDrawer &&
                     selectedSongIds.isEmpty() &&
@@ -1383,11 +2025,17 @@ fun MikaAppRoot(
                     !videoState.isFullScreenOpen &&
                     !hasBlockingModalSheet,
                 drawerContent = {
+                    val isDrawerShowing = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open
+                    val drawerPlayHistorySongs by if (isDrawerShowing) {
+                        viewModel.playHistorySongs.collectAsStateWithLifecycle()
+                    } else {
+                        remember { mutableStateOf(emptyList()) }
+                    }
                     val tabs = if (settings.enabledTabs.isEmpty()) MainTab.entries else settings.enabledTabs
                     MikaNavigationDrawerContent(
                         tabs = tabs,
                         selectedTab = selectedTab,
-                        isDrawerOpen = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open,
+                        isDrawerOpen = isDrawerShowing,
                         settings = settings,
                         allSongsCount = allSongs.size,
                         playlistsCount = sortedPlaylists.size,
@@ -1399,9 +2047,10 @@ fun MikaAppRoot(
                         lyricsCount = lyricsSongs.size,
                         mostPlayedCount = mostPlayed.size,
                         recentlyPlayedCount = recentlyPlayed.size,
-                        historyCount = playHistorySongs.size,
+                        historyCount = drawerPlayHistorySongs.size,
                         recentlyAddedCount = recentlyAdded.size,
                         trashedCount = trashedSongs.size + trashedVideos.size,
+                        videosCount = videos.size,
                         sleepTimerState = sleepTimerState,
                         onSelectTab = { tab ->
                             if (!isOnLibraryRoute) {
@@ -1431,10 +2080,20 @@ fun MikaAppRoot(
                                 launchSingleTop = true
                             }
                         },
+                        onOpenYouTube = {
+                            navController.navigate(MikaRoute.YouTube) {
+                                popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        },
                         onOpenGenres = { navController.navigate(MikaRoute.Genres) },
                         onOpenCollection = { type -> navController.navigate(MikaRoute.Collection(type.name)) },
                         onOpenStatistics = { navController.navigate(MikaRoute.Statistics) },
-                        onOpenEqualizer = { showEqualizerSheet = true },
+                        onOpenEqualizer = {
+                            if (!isOnSoundControlRoute) {
+                                navController.navigate(MikaRoute.SoundControl) { launchSingleTop = true }
+                            }
+                        },
                         onOpenTrash = {
                             viewModel.refreshTrash()
                             navController.navigate(MikaRoute.Trash)
@@ -1451,7 +2110,17 @@ fun MikaAppRoot(
                         onOpenHidden = { navController.navigate(MikaRoute.Hidden) },
                         onOpenMiniPlayerSettings = { navController.navigate(MikaRoute.MiniPlayerSettings) },
                         onOpenPlayerSettings = { navController.navigate(MikaRoute.PlayerSettings) },
-                        onOpenListeningAnalytics = { navController.navigate(MikaRoute.ListeningAnalytics) }
+                        onOpenPlaylists = {
+                            navController.navigate(MikaRoute.Playlists) {
+                                popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        },
+                        isPlaylistsSelected = isOnPlaylistsRoute,
+                        onOpenQueues = { showQueueSheet = true },
+                        onOpenLibraryCategory = { mode ->
+                            navController.navigate(MikaRoute.LibraryCategory(mode.name))
+                        }
                     )
                 }
             ) {
@@ -1483,26 +2152,64 @@ fun MikaAppRoot(
                     val onBulkHideSelected = {
                         viewModel.hideSongs(selectedSongIds.toList())
                     }
+                    val onBulkMoreActionsSelected = {
+                        val selected = (allSongs + librarySongs + hiddenSongs + rawSongs)
+                            .distinctBy { it.id }
+                            .filter { it.id in selectedSongIds }
+                        if (selected.isNotEmpty()) {
+                            songActionViewModel.openForSongs(selected)
+                        }
+                    }
 
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        NavHost(
-                            navController = navController,
-                            startDestination = MikaRoute.Library,
-                            enterTransition = {
-                                fadeIn(tween(150)) + slideInHorizontally(tween(170)) { it / 10 }
-                            },
-                            exitTransition = {
-                                fadeOut(tween(120))
-                            },
-                            popEnterTransition = {
-                                fadeIn(tween(140))
-                            },
-                            popExitTransition = {
-                                fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { it / 10 }
-                            },
-                            modifier = Modifier.fillMaxSize()
+                    val rightPaneFraction by animateFloatAsState(
+                        targetValue = if (isDesktopMode) DESKTOP_RIGHT_PANE_WEIGHT else 0f,
+                        animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
+                        label = "desktop_right_pane_weight"
+                    )
+                    val leftPaneWeight = (1f - rightPaneFraction).coerceAtLeast(0.55f)
+
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        AnimatedVisibility(
+                            visible = showDesktopRail,
+                            enter = expandHorizontally(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(200)),
+                            exit = shrinkHorizontally(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(160))
                         ) {
+                            MikaDesktopNavigationRail(
+                                settings = settings,
+                                widthSizeClass = effectiveWidthSizeClass,
+                                selectedTab = selectedTab,
+                                isOnHomeRoute = isOnHomeRoute,
+                                isOnFoldersRoute = isOnFoldersRoute,
+                                isOnLibraryRoute = isOnLibraryRoute,
+                                isOnPlaylistsRoute = isOnPlaylistsRoute,
+                                isOnVideosRoute = isOnVideosRoute,
+                                isOnYouTubeRoute = isOnYouTubeRoute,
+                                onSelectDest = onNavigateBottomDest,
+                                onSelectLibraryTab = onSelectBottomLibraryTab,
+                                onOpenCustomizer = { showBottomNavCustomizer = true }
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(leftPaneWeight)
+                                .fillMaxHeight()
+                                .testTag(if (isDesktopMode) "desktop_content_pane" else "compact_content_pane")
+                        ) {
+                            CompositionLocalProvider(
+                                LocalMikaMiniPlayerBottomInset provides miniPlayerBottomInset
+                            ) {
+                            NavHost(
+                                navController = navController,
+                                startDestination = MikaRoute.Library,
+                                enterTransition = { MikaMotion.navEnterTransition(this, settings.bottomNavOrder) },
+                                exitTransition = { MikaMotion.navExitTransition(this, settings.bottomNavOrder) },
+                                popEnterTransition = { MikaMotion.navPopEnterTransition(this, settings.bottomNavOrder) },
+                                popExitTransition = { MikaMotion.navPopExitTransition(this, settings.bottomNavOrder) },
+                                modifier = Modifier.fillMaxSize()
+                            ) {
                             composable<MikaRoute.Home> {
+                                val homePlayHistory by viewModel.playHistory.collectAsStateWithLifecycle()
                                 HomeScreen(
                                     allSongs = allSongs,
                                     recentlyPlayed = recentlyPlayed,
@@ -1517,10 +2224,10 @@ fun MikaAppRoot(
                                     currentVideo = videoState.currentVideo,
                                     isPlayingVideo = videoState.isPlaying,
                                     hasAudioPermission = hasAudioPermission,
-                                    bottomNavVisible = showBottomNav,
+                                    bottomNavVisible = showCompactBottomNav,
                                     onRequestPermission = requestAudioPermissions,
                                     onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
-                                    onOpenSearch = { navController.navigate(MikaRoute.Search) },
+                                    onOpenSearch = { navController.navigate(MikaRoute.Search()) },
                                     onOpenSettings = {
                                         navController.navigate(MikaRoute.Settings()) { launchSingleTop = true }
                                     },
@@ -1534,8 +2241,7 @@ fun MikaAppRoot(
                                         navController.navigate(MikaRoute.Library) { launchSingleTop = true }
                                     },
                                     onNavigateToLibraryPlaylists = {
-                                        viewModel.selectTab(MainTab.PLAYLISTS)
-                                        navController.navigate(MikaRoute.Library) { launchSingleTop = true }
+                                        navController.navigate(MikaRoute.Playlists) { launchSingleTop = true }
                                     },
                                     onNavigateToLibraryFolders = {
                                         navController.navigate(MikaRoute.Folders) {
@@ -1546,7 +2252,11 @@ fun MikaAppRoot(
                                     onOpenPlaylist = { id -> navController.navigate(MikaRoute.PlaylistDetail(id)) },
                                     onImportAudio = { importAudioLauncher.launch(arrayOf("audio/*")) },
                                     onOpenStatistics = { navController.navigate(MikaRoute.Statistics) },
-                                    onOpenEqualizer = { showEqualizerSheet = true },
+                                    onOpenEqualizer = {
+                                        if (!isOnSoundControlRoute) {
+                                            navController.navigate(MikaRoute.SoundControl) { launchSingleTop = true }
+                                        }
+                                    },
                                     onOpenCollection = { type -> navController.navigate(MikaRoute.Collection(type.name)) },
                                     videos = videos,
                                     onPlayVideo = viewModel::playVideo,
@@ -1570,12 +2280,20 @@ fun MikaAppRoot(
                                     onHideVideo = { video -> viewModel.hideVideos(listOf(video)) },
                                     onShareVideo = { video -> viewModel.shareVideos(context, listOf(video)) },
                                     onDeleteVideo = { video -> viewModel.requestMoveVideosToTrash(listOf(video)) },
-                                    playHistory = playHistory,
+                                    playHistory = homePlayHistory,
                                     onRateAndMood = { rateMoodSong = it },
                                     albums = albums,
                                     artists = artists,
                                     onOpenAlbum = { id -> navController.navigate(MikaRoute.AlbumDetail(id)) },
                                     onOpenArtist = { id -> navController.navigate(MikaRoute.ArtistDetail(id)) },
+                                    onOpenAlbumsTab = {
+                                        viewModel.selectTab(MainTab.ALBUMS)
+                                        navController.navigate(MikaRoute.Library) { launchSingleTop = true }
+                                    },
+                                    onOpenArtistsTab = {
+                                        viewModel.selectTab(MainTab.ARTISTS)
+                                        navController.navigate(MikaRoute.Library) { launchSingleTop = true }
+                                    },
                                     isDrawerOpen = drawerState.isOpen,
                                     selectedSongIds = selectedSongIds,
                                     onToggleSongSelection = viewModel::toggleSongSelection,
@@ -1620,7 +2338,7 @@ fun MikaAppRoot(
                                             viewModel.playAll(folderSongs, false)
                                         }
                                     },
-                                    onSongMoreClick = { actionSong = it },
+                                    onSongMoreClick = { openSongActionWindow(it) },
                                     onLyricsBadgeLongClick = openFullLyricsForSong,
                                     onShuffleFolder = { songs -> viewModel.playAll(songs, true) },
                                     enableFoldersHierarchy = settings.enableFoldersHierarchy,
@@ -1647,12 +2365,12 @@ fun MikaAppRoot(
                                     pinnedFolders = settings.pinnedFolders,
                                     onTogglePinFolder = viewModel::togglePinnedFolder,
                                     onRefreshLibrary = viewModel::rescanLibrary,
-                                    bottomNavVisible = showBottomNav,
+                                    bottomNavVisible = showCompactBottomNav,
                                     onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
-                                    onOpenSearch = { navController.navigate(MikaRoute.Search) },
+                                    onOpenSearch = { navController.navigate(MikaRoute.Search()) },
                                     onOpenStatistics = { navController.navigate(MikaRoute.Statistics) },
                                     showStatisticsFeature = settings.showStatisticsFeature,
-                                    onOpenSort = { activeSortSheet = ActiveSortSheet.FOLDERS },
+                                    onOpenSort = {},
                                     onOpenSettings = {
                                         navController.navigate(MikaRoute.Settings()) { launchSingleTop = true }
                                     },
@@ -1680,6 +2398,7 @@ fun MikaAppRoot(
                             }
 
                             composable<MikaRoute.Library> {
+                                val libraryPlayHistorySongs by viewModel.playHistorySongs.collectAsStateWithLifecycle()
                                 MainLibraryScreen(
                                     selectedTab = selectedTab,
                                     visibleTabs = settings.enabledTabs,
@@ -1712,10 +2431,10 @@ fun MikaAppRoot(
                                     onSelectTab = viewModel::selectTab,
                                     onRequestPermission = requestAudioPermissions,
                                     onImportAudio = { importAudioLauncher.launch(arrayOf("audio/*")) },
-                                    onOpenSearch = { navController.navigate(MikaRoute.Search) },
+                                    onOpenSearch = { navController.navigate(MikaRoute.Search()) },
                                     onOpenSort = { activeSortSheet = ActiveSortSheet.SONGS },
-                                    onOpenPlaylistSort = { activeSortSheet = ActiveSortSheet.PLAYLISTS },
-                                    onOpenFolderListSort = { activeSortSheet = ActiveSortSheet.FOLDERS },
+                                    onOpenPlaylistSort = {},
+                                    onOpenFolderListSort = {},
                                     onOpenAlbumSort = { activeSortSheet = ActiveSortSheet.ALBUMS },
                                     onOpenArtistSort = { activeSortSheet = ActiveSortSheet.ARTISTS },
                                     onOpenGenreSort = { activeSortSheet = ActiveSortSheet.GENRES },
@@ -1761,8 +2480,9 @@ fun MikaAppRoot(
                                     onBulkEditTags = onBulkEditSelectedTags,
                                     onBulkCopyOrMove = onBulkCopyOrMoveSelected,
                                     onBulkMoveToTrash = viewModel::bulkMoveToTrash,
-                                    onSongMoreClick = { actionSong = it },
+                                    onSongMoreClick = { openSongActionWindow(it) },
                                     onCreatePlaylist = { viewModel.createPlaylist(it) },
+                                    onCreateRandomPlaylist = { name -> viewModel.createPlaylist(name, allSongs.shuffled().take(30).map { it.id }) },
                                     onRenamePlaylist = viewModel::renamePlaylist,
                                     onDeletePlaylist = viewModel::deletePlaylist,
                                     onOpenPlaylist = { id ->
@@ -1800,7 +2520,7 @@ fun MikaAppRoot(
                                     onToggleTabEnabled = viewModel::toggleTabEnabled,
                                     onMoveTab = viewModel::moveEnabledTab,
                                     onSetDefaultTab = viewModel::setDefaultTab,
-                                    playHistorySongs = playHistorySongs,
+                                    playHistorySongs = libraryPlayHistorySongs,
                                     onReorderEnabledTabs = viewModel::reorderEnabledTabs,
                                     onSetTabActions = viewModel::setTabActions,
                                     onToggleFavorite = { viewModel.toggleFavorite(it.id) },
@@ -1808,87 +2528,234 @@ fun MikaAppRoot(
                                     onRateAndMood = { rateMoodSong = it },
                                     onBulkShare = onBulkShareSelected,
                                     onUpdateSongSelection = viewModel::setSelectedSongIds,
-                                    externalTabRetapTrigger = externalTabRetapTrigger
+                                    smartPlaylists = smartPlaylists,
+                                    onCreateSmartPlaylist = {
+                                        editingSmartPlaylist = null
+                                        showCreateSmartPlaylist = true
+                                    },
+                                    onEditSmartPlaylist = { spl ->
+                                        showCreateSmartPlaylist = false
+                                        editingSmartPlaylist = spl
+                                    },
+                                    onDeleteSmartPlaylist = viewModel::deleteSmartPlaylist,
+                                    onDuplicateSmartPlaylist = viewModel::duplicateSmartPlaylist,
+                                    onOpenSmartPlaylist = { id ->
+                                        navController.navigate(MikaRoute.SmartPlaylistDetail(id))
+                                    },
+                                    onPlaySmartPlaylist = { item ->
+                                        viewModel.playSmartPlaylist(item, shuffle = false)
+                                    },
+                                    onFabPlayNext = {
+                                        val songsForFab = librarySongs.ifEmpty { allSongs }
+                                        if (songsForFab.isNotEmpty()) {
+                                            viewModel.playNextSongs(songsForFab.take(100))
+                                        }
+                                    },
+                                    onFabPlayLast = {
+                                        val songsForFab = librarySongs.ifEmpty { allSongs }
+                                        if (songsForFab.isNotEmpty()) {
+                                            viewModel.playLastSongs(songsForFab.take(100))
+                                        }
+                                    },
+                                    externalTabRetapTrigger = externalTabRetapTrigger,
+                                    sortMenuContent = {
+                                        SongSortDropdownMenu(
+                                            expanded = !isInPipMode && activeSortSheet == ActiveSortSheet.SONGS,
+                                            onDismissRequest = { activeSortSheet = null },
+                                            currentField = settings.sortField,
+                                            currentDirection = settings.sortDirection,
+                                            onSelect = viewModel::setSort
+                                        )
+                                        MikaSortDropdownMenu(
+                                            expanded = !isInPipMode && activeSortSheet == ActiveSortSheet.ALBUMS,
+                                            onDismissRequest = { activeSortSheet = null },
+                                            fields = AlbumSortField.entries,
+                                            currentField = settings.albumSortField,
+                                            currentDirection = settings.albumSortDirection,
+                                            labelProvider = { it.label },
+                                            iconProvider = { field ->
+                                                when (field) {
+                                                    AlbumSortField.NAME -> MikaIcons.Disc
+                                                    AlbumSortField.ARTIST -> MikaIcons.User
+                                                    AlbumSortField.TRACK_COUNT -> MikaIcons.MusicNote
+                                                    AlbumSortField.YEAR -> MikaIcons.Calendar
+                                                    AlbumSortField.DURATION -> MikaIcons.Clock
+                                                }
+                                            },
+                                            onSelect = viewModel::setAlbumSort
+                                        )
+                                        MikaSortDropdownMenu(
+                                            expanded = !isInPipMode && activeSortSheet == ActiveSortSheet.ARTISTS,
+                                            onDismissRequest = { activeSortSheet = null },
+                                            fields = ArtistSortField.entries,
+                                            currentField = settings.artistSortField,
+                                            currentDirection = settings.artistSortDirection,
+                                            labelProvider = { it.label },
+                                            iconProvider = { field ->
+                                                when (field) {
+                                                    ArtistSortField.NAME -> MikaIcons.User
+                                                    ArtistSortField.TRACK_COUNT -> MikaIcons.MusicNote
+                                                    ArtistSortField.ALBUM_COUNT -> MikaIcons.Disc
+                                                    ArtistSortField.MOST_PLAYED -> MikaIcons.StatusUp
+                                                    ArtistSortField.DURATION -> MikaIcons.Clock
+                                                }
+                                            },
+                                            onSelect = viewModel::setArtistSort
+                                        )
+                                        MikaSortDropdownMenu(
+                                            expanded = !isInPipMode && activeSortSheet == ActiveSortSheet.GENRES,
+                                            onDismissRequest = { activeSortSheet = null },
+                                            fields = GenreSortField.entries,
+                                            currentField = genreSortField,
+                                            currentDirection = genreSortDirection,
+                                            labelProvider = { it.label },
+                                            iconProvider = { field ->
+                                                when (field) {
+                                                    GenreSortField.NAME -> MikaIcons.Category
+                                                    GenreSortField.TRACK_COUNT -> MikaIcons.MusicNote
+                                                    GenreSortField.DURATION -> MikaIcons.Clock
+                                                    GenreSortField.MOST_PLAYED -> MikaIcons.StatusUp
+                                                    GenreSortField.AVERAGE_DURATION -> MikaIcons.SliderHorizontal
+                                                }
+                                            },
+                                            onSelect = viewModel::setGenreSort
+                                        )
+                                    }
                                 )
                             }
 
-                        composable<MikaRoute.Search> {
-                            SearchScreen(
-                                query = searchQuery,
-                                results = searchResults,
-                                history = searchHistory,
-                                currentSongId = playbackState.currentSong?.id,
-                                isPlaying = playbackState.isPlaying,
-                                showLyricsBadges = settings.showLyricsBadges,
-                                onQueryChange = viewModel::updateSearchQuery,
-                                onCommitQuery = viewModel::commitSearchQuery,
-                                onRemoveHistoryItem = viewModel::removeSearchHistoryItem,
-                                onClearHistory = viewModel::clearSearchHistory,
-                                onBack = { navController.popBackStack() },
-                                onPlaySong = { song, list -> viewModel.playSong(song, list) },
-                                onShuffleSongs = { list -> viewModel.playAll(list, true) },
-                                onAddAllToQueue = { list -> viewModel.addToQueue(list) },
-                                onSongMoreClick = { actionSong = it },
-                                onOpenAlbum = { id -> navController.navigate(MikaRoute.AlbumDetail(id)) },
-                                onOpenArtist = { id -> navController.navigate(MikaRoute.ArtistDetail(id)) },
-                                onOpenPlaylist = { id -> navController.navigate(MikaRoute.PlaylistDetail(id)) },
-                                onOpenFolder = { path ->
-                                    viewModel.navigateToFolder(path)
-                                    navController.navigate(MikaRoute.Folders) {
-                                        popUpTo(navController.graph.startDestinationId) { inclusive = false }
-                                        launchSingleTop = true
-                                    }
-                                },
-                                onOpenGenre = { genreName ->
-                                    navController.navigate(MikaRoute.GenreDetail(genreName))
-                                },
-                                onPlayVideo = viewModel::playVideo,
-                                onToggleVideoFavorite = viewModel::toggleVideoFavorite,
-                                onRateAndMoodVideo = { rateMoodVideo = it },
-                                onCopyVideo = { video ->
-                                    viewModel.refreshVideoFolders()
-                                    folderTransferInitialMove = false
-                                    folderTransferVideos = listOf(video)
-                                },
-                                onMoveVideo = { video ->
-                                    viewModel.refreshVideoFolders()
-                                    folderTransferInitialMove = true
-                                    folderTransferVideos = listOf(video)
-                                },
-                                onHideVideo = { video -> viewModel.hideVideos(listOf(video)) },
-                                onShareVideo = { video -> viewModel.shareVideos(context, listOf(video)) },
-                                onDeleteVideo = { video -> viewModel.requestMoveVideosToTrash(listOf(video)) },
-                                showLikeButton = settings.showLikeButtonInList,
-                                swipeLeftAction = settings.swipeLeftAction,
-                                swipeRightAction = settings.swipeRightAction,
-                                onToggleFavorite = { viewModel.toggleFavorite(it.id) },
-                                onExecuteSwipeAction = executeSwipeAction,
-                                onRateAndMood = { rateMoodSong = it },
-                                selectedSongIds = selectedSongIds,
-                                onToggleSongSelection = viewModel::toggleSongSelection,
-                                onSelectAllVisible = viewModel::selectAllVisible,
-                                onInvertSelection = viewModel::invertSelection,
-                                onClearSelection = viewModel::clearSelection,
-                                onBulkFavorite = { viewModel.bulkFavorite(true) },
-                                onBulkEditTags = onBulkEditSelectedTags,
-                                onBulkAddToQueue = viewModel::bulkAddToQueue,
-                                onBulkAddToPlaylist = onBulkAddSelectedToPlaylist,
-                                onBulkHide = onBulkHideSelected,
-                                onBulkMoveToTrash = viewModel::bulkMoveToTrash,
-                                onBulkCopyOrMove = onBulkCopyOrMoveSelected
+                        composable<MikaRoute.Search> { backStackEntry ->
+                            val searchRoute = backStackEntry.toRoute<MikaRoute.Search>()
+                            val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+                            val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+                            val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
+                            val ytModule = remember { resolveYouTubeModule() }
+                            val youTubeSearchViewModel: YouTubeSearchViewModel = viewModel(
+                                factory = YouTubeSearchViewModel.Factory(ytModule.repository)
                             )
+                            CompositionLocalProvider(LocalYouTubeImageLoader provides ytModule.imageLoader) {
+                                SearchScreen(
+                                    query = searchQuery,
+                                    results = searchResults,
+                                    history = searchHistory,
+                                    currentSongId = playbackState.currentSong?.id,
+                                    isPlaying = playbackState.isPlaying,
+                                    showLyricsBadges = settings.showLyricsBadges,
+                                    onQueryChange = viewModel::updateSearchQuery,
+                                    onCommitQuery = viewModel::commitSearchQuery,
+                                    onRemoveHistoryItem = viewModel::removeSearchHistoryItem,
+                                    onClearHistory = viewModel::clearSearchHistory,
+                                    onBack = { navController.popBackStack() },
+                                    onPlaySong = { song, list -> viewModel.playSong(song, list) },
+                                    onShuffleSongs = { list -> viewModel.playAll(list, true) },
+                                    onAddAllToQueue = { list -> viewModel.addToQueue(list) },
+                                    onSongMoreClick = { openSongActionWindow(it) },
+                                    onOpenAlbum = { id -> navController.navigate(MikaRoute.AlbumDetail(id)) },
+                                    onOpenArtist = { id -> navController.navigate(MikaRoute.ArtistDetail(id)) },
+                                    onOpenPlaylist = { id -> navController.navigate(MikaRoute.PlaylistDetail(id)) },
+                                    onOpenSmartPlaylist = { id -> navController.navigate(MikaRoute.SmartPlaylistDetail(id)) },
+                                    onOpenFolder = { path ->
+                                        viewModel.navigateToFolder(path)
+                                        navController.navigate(MikaRoute.Folders) {
+                                            popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenGenre = { genreName ->
+                                        navController.navigate(MikaRoute.GenreDetail(genreName))
+                                    },
+                                    onPlayVideo = viewModel::playVideo,
+                                    onToggleVideoFavorite = viewModel::toggleVideoFavorite,
+                                    onRateAndMoodVideo = { rateMoodVideo = it },
+                                    onCopyVideo = { video ->
+                                        viewModel.refreshVideoFolders()
+                                        folderTransferInitialMove = false
+                                        folderTransferVideos = listOf(video)
+                                    },
+                                    onMoveVideo = { video ->
+                                        viewModel.refreshVideoFolders()
+                                        folderTransferInitialMove = true
+                                        folderTransferVideos = listOf(video)
+                                    },
+                                    onHideVideo = { video -> viewModel.hideVideos(listOf(video)) },
+                                    onShareVideo = { video -> viewModel.shareVideos(context, listOf(video)) },
+                                    onDeleteVideo = { video -> viewModel.requestMoveVideosToTrash(listOf(video)) },
+                                    showLikeButton = settings.showLikeButtonInList,
+                                    swipeLeftAction = settings.swipeLeftAction,
+                                    swipeRightAction = settings.swipeRightAction,
+                                    onToggleFavorite = { viewModel.toggleFavorite(it.id) },
+                                    onExecuteSwipeAction = executeSwipeAction,
+                                    onRateAndMood = { rateMoodSong = it },
+                                    selectedSongIds = selectedSongIds,
+                                    onToggleSongSelection = viewModel::toggleSongSelection,
+                                    onSelectAllVisible = viewModel::selectAllVisible,
+                                    onInvertSelection = viewModel::invertSelection,
+                                    onClearSelection = viewModel::clearSelection,
+                                    onBulkFavorite = { viewModel.bulkFavorite(true) },
+                                    onBulkEditTags = onBulkEditSelectedTags,
+                                    onBulkAddToQueue = viewModel::bulkAddToQueue,
+                                    onBulkAddToPlaylist = onBulkAddSelectedToPlaylist,
+                                    onBulkHide = onBulkHideSelected,
+                                    onBulkMoveToTrash = viewModel::bulkMoveToTrash,
+                                    onBulkCopyOrMove = onBulkCopyOrMoveSelected,
+                                    initialSearchTab = searchRoute.initialTab,
+                                    youTubeViewModel = youTubeSearchViewModel,
+                                    onOpenYouTubeWatch = { videoId -> navController.navigate(MikaRoute.YouTubeWatch(videoId)) },
+                                    onOpenYouTubeChannel = { channelId -> navController.navigate(MikaRoute.YouTubeChannel(channelId)) },
+                                    onOpenYouTubePlaylist = { playlistId -> navController.navigate(MikaRoute.YouTubePlaylistDetail(playlistId)) },
+                                    onBrowseSongs = {
+                                        viewModel.selectTab(MainTab.SONGS)
+                                        navController.navigate(MikaRoute.Library) { launchSingleTop = true }
+                                    },
+                                    onBrowseAlbums = {
+                                        viewModel.selectTab(MainTab.ALBUMS)
+                                        navController.navigate(MikaRoute.Library) { launchSingleTop = true }
+                                    },
+                                    onBrowseArtists = {
+                                        viewModel.selectTab(MainTab.ARTISTS)
+                                        navController.navigate(MikaRoute.Library) { launchSingleTop = true }
+                                    },
+                                    onBrowseGenres = { navController.navigate(MikaRoute.Genres) },
+                                    onBrowseFolders = {
+                                        navController.navigate(MikaRoute.Folders) {
+                                            popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onBrowsePlaylists = {
+                                        navController.navigate(MikaRoute.Playlists) {
+                                            popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onBrowseComposers = {
+                                        navController.navigate(MikaRoute.LibraryCategory(LibraryCategoryMode.COMPOSERS.name))
+                                    },
+                                    onBrowseYears = {
+                                        navController.navigate(MikaRoute.LibraryCategory(LibraryCategoryMode.YEARS.name))
+                                    }
+                                )
+                            }
                         }
 
                         composable<MikaRoute.Settings> { backStackEntry ->
                             val settingsRoute = backStackEntry.toRoute<MikaRoute.Settings>()
+                            val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsStateWithLifecycle()
+                            val cacheBreakdown by viewModel.cacheBreakdown.collectAsStateWithLifecycle()
+                            val isCacheLoading by viewModel.isCacheLoading.collectAsStateWithLifecycle()
+                            val availableFolders by viewModel.availableDeviceFolders.collectAsStateWithLifecycle()
+                            val duplicateGroups by viewModel.duplicateGroups.collectAsStateWithLifecycle()
+                            val isScanningDuplicates by viewModel.isScanningDuplicates.collectAsStateWithLifecycle()
                             SettingsScreen(
                                 settings = settings,
                                 cacheSizeBytes = cacheSizeBytes,
                                 cacheBreakdown = cacheBreakdown,
+                                isCacheLoading = isCacheLoading,
                                 onRefreshCacheBreakdown = viewModel::refreshCacheBreakdown,
                                 isScanning = isScanning,
                                 songCount = rawSongs.size,
                                 trashedCount = trashedSongs.size,
+                                hiddenCount = hiddenSongs.size + hiddenVideos.size,
                                 availableFolders = availableFolders,
                                 duplicateGroups = duplicateGroups,
                                 isScanningDuplicates = isScanningDuplicates,
@@ -1901,6 +2768,8 @@ fun MikaAppRoot(
                                     )
                                 },
                                 onBack = { navController.popBackStack() },
+                                onOpenHiddenSongs = { navController.navigate(MikaRoute.Hidden) },
+                                onSetAutoPurgeTrash30Days = viewModel::setAutoPurgeTrash30Days,
                                 onSetThemeMode = viewModel::setThemeMode,
                                 onSetAccentColor = viewModel::setAccentColor,
                                 onSetCustomAccentColor = viewModel::setCustomAccentColor,
@@ -1917,6 +2786,7 @@ fun MikaAppRoot(
                                 onSetGradientTargets = viewModel::setGradientTargets,
                                 onToggleTabEnabled = viewModel::toggleTabEnabled,
                                 onMoveTab = viewModel::moveEnabledTab,
+                                onReorderEnabledTabs = viewModel::reorderEnabledTabs,
                                 onSetDefaultTab = viewModel::setDefaultTab,
                                 onSetTabActions = viewModel::setTabActions,
                                 onRefreshFolders = viewModel::refreshDeviceFolders,
@@ -1943,6 +2813,12 @@ fun MikaAppRoot(
                                 onSetBottomNavStyle = viewModel::setBottomNavStyle,
                                 onSetShowActualArtworkInLists = viewModel::setShowActualArtworkInLists,
                                 onClearArtworkCache = viewModel::clearArtworkCache,
+                                onClearVideoThumbCache = viewModel::clearVideoThumbCache,
+                                onClearWaveformCache = viewModel::clearWaveformCache,
+                                onClearLyricsCache = viewModel::clearLyricsCache,
+                                onClearYouTubeCache = viewModel::clearYouTubeCache,
+                                onClearMetadataCache = viewModel::clearMetadataCache,
+                                onClearCoilDiskCache = viewModel::clearCoilDiskCache,
                                 onClearAllAppCaches = viewModel::clearAllAppCaches,
                                 onClearPlaybackHistory = viewModel::clearPlaybackHistory,
                                 onClearSearchHistory = viewModel::clearSearchHistory,
@@ -1977,6 +2853,7 @@ fun MikaAppRoot(
                                 onSetListArtworkGestures = viewModel::setListArtworkGestures,
                                 onResetListArtworkGestures = viewModel::resetListArtworkGestures,
                                 onMoveBottomNavDest = viewModel::moveBottomNavDest,
+                                onReorderBottomNavDest = viewModel::reorderBottomNavDest,
                                 onToggleBottomNavDestHidden = viewModel::toggleBottomNavDestHidden,
                                 onSetAutoScan = viewModel::setAutoScan,
                                 onSetAppIconScale = viewModel::setAppIconScale,
@@ -1994,18 +2871,20 @@ fun MikaAppRoot(
                                 onSetHeadingFont = viewModel::setHeadingFont,
                                 onToggleStatsSectionHidden = viewModel::toggleStatsSectionHidden,
                                 onMoveStatsSection = viewModel::moveStatsSection,
+                                onReorderStatsSections = viewModel::reorderStatsSections,
                                 onResetStatsSectionLayout = viewModel::resetStatsSectionLayout,
                                 onSetShowHomeGreeting = viewModel::setShowHomeGreeting,
                                 onToggleHomeSectionHidden = viewModel::toggleHomeSectionHidden,
                                 onMoveHomeSection = viewModel::moveHomeSection,
+                                onReorderHomeSections = viewModel::reorderHomeSections,
                                 onResetHomeSectionLayout = viewModel::resetHomeSectionLayout,
                                 onSetFoldersHierarchy = viewModel::setFoldersHierarchy,
                                 onSetShowStatisticsFeature = viewModel::setShowStatisticsFeature,
-                                onOpenListeningAnalytics = { navController.navigate(MikaRoute.ListeningAnalytics) },
                                 onSetIncludeVideosInLibrary = viewModel::setIncludeVideosInLibrary,
                                 onSetQueueSwipeEnabled = viewModel::setQueueSwipeEnabled,
                                 onSetQueueSwipeActions = viewModel::setQueueSwipeActions,
                                 onSetHideStatusBar = viewModel::setHideStatusBar,
+                                onResetAppearanceSettings = viewModel::resetAppearanceSettings,
                                 onResetAllSettings = viewModel::resetAllSettings,
                                 onClearAllAppData = viewModel::clearAllAppData,
                                 videoCount = videos.size,
@@ -2029,11 +2908,27 @@ fun MikaAppRoot(
                                 onSetOnNotificationTap = viewModel::setOnNotificationTap,
                                 onSetDismissibleMiniplayer = viewModel::setDismissibleMiniplayer,
                                 onSetAutoKillIdleMinutes = viewModel::setAutoKillIdleMinutes,
-                                onOpenCacheViewer = { navController.navigate(MikaRoute.CacheViewer) }
+                                onSetNotificationStyle = viewModel::setNotificationStyle,
+                                onSetNotificationLockScreenControls = viewModel::setNotificationLockScreenControls,
+                                onSetNotificationShowArtwork = viewModel::setNotificationShowArtwork,
+                                onSetNotificationButtons = viewModel::setNotificationButtons,
+                                onSetNotificationCustomButtons = viewModel::setNotificationCustomButtons,
+                                onSetLibraryFabAction = viewModel::setLibraryFabAction,
+                                onTogglePipContentMode = viewModel::togglePipContentMode,
+                                onOpenYouTubeSettings = { navController.navigate(MikaRoute.YouTubeSettings) },
+                                onSetSubpageHeaderStyles = viewModel::setSubpageHeaderStyles,
+                                onSetForceSquaredTrackThumbnail = viewModel::setForceSquaredTrackThumbnail,
+                                onSetTrackThumbnailSizeDp = viewModel::setTrackThumbnailSizeDp,
+                                onSetTrackTileHeightDp = viewModel::setTrackTileHeightDp,
+                                onSetEnableArtworkCache = viewModel::setEnableArtworkCache,
+                                onSetUniqueArtworkHash = viewModel::setUniqueArtworkHash
                             )
                         }
 
                         composable<MikaRoute.Statistics> {
+                            val libraryStats by viewModel.libraryStats.collectAsStateWithLifecycle()
+                            val playHistory by viewModel.playHistory.collectAsStateWithLifecycle()
+                            val listeningAnalytics by viewModel.listeningAnalytics.collectAsStateWithLifecycle()
                             StatisticsScreen(
                                 stats = libraryStats,
                                 rawSongs = rawSongs,
@@ -2041,6 +2936,7 @@ fun MikaAppRoot(
                                 playHistory = playHistory,
                                 videos = videos,
                                 settings = settings,
+                                analytics = listeningAnalytics,
                                 onBack = { navController.popBackStack() },
                                 onPlaySong = { song, list -> viewModel.playSong(song, list) },
                                 onPlayTopMix = {
@@ -2057,18 +2953,8 @@ fun MikaAppRoot(
                                 onOpenTrash = { navController.navigate(MikaRoute.Trash) },
                                 onToggleSectionHidden = viewModel::toggleStatsSectionHidden,
                                 onMoveSection = viewModel::moveStatsSection,
+                                onReorderSections = viewModel::reorderStatsSections,
                                 onResetSectionLayout = viewModel::resetStatsSectionLayout
-                            )
-                        }
-
-                        composable<MikaRoute.ListeningAnalytics> {
-                            AnalyticsStatisticsScreen(
-                                analytics = listeningAnalytics,
-                                onBack = { navController.popBackStack() },
-                                onOpenClassicStatistics = {
-                                    navController.navigate(MikaRoute.Statistics) { launchSingleTop = true }
-                                },
-                                onPlaySong = { song -> viewModel.playSong(song, allSongs) }
                             )
                         }
 
@@ -2083,6 +2969,7 @@ fun MikaAppRoot(
                                 isPlayingAudio = playbackState.isPlaying,
                                 currentVideoUri = videoState.currentVideo?.contentUri,
                                 isPlayingVideo = videoState.isPlaying,
+                                autoPurge30Days = settings.autoPurgeTrash30Days,
                                 onRefreshTrash = viewModel::refreshTrash,
                                 onBack = { navController.popBackStack() },
                                 onPlayTrashedSong = viewModel::playFromTrashAudio,
@@ -2146,6 +3033,7 @@ fun MikaAppRoot(
                         }
 
                         composable<MikaRoute.About> {
+                            val libraryStats by viewModel.libraryStats.collectAsStateWithLifecycle()
                             AboutScreen(
                                 stats = libraryStats,
                                 appIconPreset = settings.appIconPreset,
@@ -2163,6 +3051,10 @@ fun MikaAppRoot(
                         }
 
                         composable<MikaRoute.Backup> {
+                            val libraryStats by viewModel.libraryStats.collectAsStateWithLifecycle()
+                            val localBackups by viewModel.localBackups.collectAsStateWithLifecycle()
+                            val pendingBackupPreview by viewModel.pendingBackupPreview.collectAsStateWithLifecycle()
+                            val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
                             BackupScreen(
                                 settings = settings,
                                 stats = libraryStats,
@@ -2224,19 +3116,10 @@ fun MikaAppRoot(
                                 onResetFullPlayerConfig = viewModel::resetFullPlayerConfig,
                                 onOpenPlayerBackground = { showPlayerBackgroundDialog = true },
                                 onOpenWidgetSettings = { navController.navigate(MikaRoute.WidgetSettings) },
+                                onOpenMiniPlayerSettings = { navController.navigate(MikaRoute.MiniPlayerSettings) },
                                 onSetVisualEffects = viewModel::setVisualEffects,
                                 onSetHideStatusBar = viewModel::setHideStatusBar,
                                 onSetSeekBarStyle = viewModel::setSeekBarStyle
-                            )
-                        }
-
-                        composable<MikaRoute.CacheViewer> {
-                            dev.sagor.mika.ui.screens.CacheViewerScreen(
-                                cacheSizeBytes = cacheSizeBytes,
-                                cacheBreakdown = cacheBreakdown,
-                                onBack = { navController.popBackStack() },
-                                onRefreshCacheBreakdown = viewModel::refreshCacheBreakdown,
-                                onClearAllAppCaches = viewModel::clearAllAppCaches
                             )
                         }
 
@@ -2270,7 +3153,7 @@ fun MikaAppRoot(
                                 onBack = { navController.popBackStack() },
                                 onPlayAll = { list, shuffle -> viewModel.playAll(list, shuffle) },
                                 onPlaySong = { song, list -> viewModel.playSong(song, list) },
-                                onSongMoreClick = { actionSong = it },
+                                onSongMoreClick = { openSongActionWindow(it) },
                                 onLyricsBadgeLongClick = openFullLyricsForSong,
                                 showLikeButton = settings.showLikeButtonInList,
                                 swipeLeftAction = settings.swipeLeftAction,
@@ -2304,7 +3187,10 @@ fun MikaAppRoot(
                                 CollectionType.RECENTLY_PLAYED -> recentlyPlayed
                                 CollectionType.MOST_PLAYED -> mostPlayed
                                 CollectionType.RECENTLY_ADDED -> recentlyAdded
-                                CollectionType.HISTORY -> playHistorySongs
+                                CollectionType.HISTORY -> {
+                                    val colHistorySongs by viewModel.playHistorySongs.collectAsStateWithLifecycle()
+                                    colHistorySongs
+                                }
                             }
                             CollectionScreen(
                                 collectionType = collectionType,
@@ -2315,7 +3201,7 @@ fun MikaAppRoot(
                                 onBack = { navController.popBackStack() },
                                 onPlayAll = { list, shuffle -> viewModel.playAll(list, shuffle) },
                                 onPlaySong = { song, list -> viewModel.playSong(song, list) },
-                                onSongMoreClick = { actionSong = it },
+                                onSongMoreClick = { openSongActionWindow(it) },
                                 onLyricsBadgeLongClick = openFullLyricsForSong,
                                 showLikeButton = settings.showLikeButtonInList,
                                 swipeLeftAction = settings.swipeLeftAction,
@@ -2335,6 +3221,38 @@ fun MikaAppRoot(
                                 onBulkHide = onBulkHideSelected,
                                 onBulkMoveToTrash = viewModel::bulkMoveToTrash,
                                 onBulkCopyOrMove = onBulkCopyOrMoveSelected
+                            )
+                        }
+
+                        composable<MikaRoute.LibraryCategory> { backStackEntry ->
+                            val route = backStackEntry.toRoute<MikaRoute.LibraryCategory>()
+                            val mode = LibraryCategoryMode.entries.firstOrNull {
+                                it.name == route.mode
+                            } ?: LibraryCategoryMode.MOODS
+                            var composerMap by remember(mode) { mutableStateOf<Map<Long, String>>(emptyMap()) }
+                            LaunchedEffect(mode, allSongs.size) {
+                                if (mode == LibraryCategoryMode.COMPOSERS) {
+                                    composerMap = viewModel.loadSongComposersMap()
+                                }
+                            }
+                            LibraryCategoryScreen(
+                                mode = mode,
+                                allSongs = allSongs,
+                                songComposersById = composerMap,
+                                currentSongId = playbackState.currentSong?.id,
+                                isPlaying = playbackState.isPlaying,
+                                showLyricsBadges = settings.showLyricsBadges,
+                                onBack = { navController.popBackStack() },
+                                onPlayAll = { list, shuffle -> viewModel.playAll(list, shuffle) },
+                                onPlaySong = { song, list -> viewModel.playSong(song, list) },
+                                onSongMoreClick = { openSongActionWindow(it) },
+                                onLyricsBadgeLongClick = openFullLyricsForSong,
+                                showLikeButton = settings.showLikeButtonInList,
+                                swipeLeftAction = settings.swipeLeftAction,
+                                swipeRightAction = settings.swipeRightAction,
+                                onToggleFavorite = { viewModel.toggleFavorite(it.id) },
+                                onExecuteSwipeAction = executeSwipeAction,
+                                onRateAndMood = { rateMoodSong = it }
                             )
                         }
 
@@ -2396,7 +3314,51 @@ fun MikaAppRoot(
                                 onBulkHide = onBulkHideSelected,
                                 onBulkMoveToTrash = viewModel::bulkMoveToTrash,
                                 onBulkCopyOrMove = onBulkCopyOrMoveSelected,
-                                onSongMoreClick = { actionSong = it }
+                                onSongMoreClick = { openSongActionWindow(it) },
+                                existingNamesLowercase = allPlaylistNamesLowercase
+                            )
+                        }
+
+                        composable<MikaRoute.SmartPlaylistDetail> { backStackEntry ->
+                            val route = backStackEntry.toRoute<MikaRoute.SmartPlaylistDetail>()
+                            val smartPlaylistItem = smartPlaylists.firstOrNull {
+                                it.smartPlaylist.id == route.smartPlaylistId
+                            }
+                            SmartPlaylistDetailScreen(
+                                smartPlaylistWithSongs = smartPlaylistItem,
+                                currentSongId = playbackState.currentSong?.id,
+                                isPlaying = playbackState.isPlaying,
+                                onBack = { navController.popBackStack() },
+                                onPlayAll = { item, shuffle ->
+                                    viewModel.playSmartPlaylist(item, shuffle = shuffle)
+                                },
+                                onPlaySong = { item, index ->
+                                    viewModel.playSmartPlaylist(item, shuffle = false, startIndex = index)
+                                },
+                                onEditRules = { spl ->
+                                    showCreateSmartPlaylist = false
+                                    editingSmartPlaylist = spl
+                                },
+                                onDuplicate = { spl ->
+                                    viewModel.duplicateSmartPlaylist(spl)
+                                },
+                                onDelete = { id ->
+                                    viewModel.deleteSmartPlaylist(id)
+                                },
+                                selectedSongIds = selectedSongIds,
+                                onToggleSongSelection = viewModel::toggleSongSelection,
+                                onSelectAllVisible = viewModel::selectAllVisible,
+                                onInvertSelection = viewModel::invertSelection,
+                                onClearSelection = viewModel::clearSelection,
+                                onBulkFavorite = { viewModel.bulkFavorite(true) },
+                                onBulkEditTags = onBulkEditSelectedTags,
+                                onBulkAddToQueue = viewModel::bulkAddToQueue,
+                                onBulkAddToPlaylist = onBulkAddSelectedToPlaylist,
+                                onBulkCopyOrMove = onBulkCopyOrMoveSelected,
+                                onBulkHide = onBulkHideSelected,
+                                onBulkMoveToTrash = viewModel::bulkMoveToTrash,
+                                onSongMoreClick = { openSongActionWindow(it) },
+                                onRefresh = viewModel::refreshSmartPlaylist
                             )
                         }
 
@@ -2426,7 +3388,7 @@ fun MikaAppRoot(
                                 onBack = { navController.popBackStack() },
                                 onPlayAll = { list, shuffle -> viewModel.playAll(list, shuffle) },
                                 onPlaySong = { song, list -> viewModel.playSong(song, list) },
-                                onSongMoreClick = { actionSong = it },
+                                onSongMoreClick = { openSongActionWindow(it) },
                                 onLyricsBadgeLongClick = openFullLyricsForSong,
                                 showLikeButton = settings.showLikeButtonInList,
                                 swipeLeftAction = settings.swipeLeftAction,
@@ -2483,7 +3445,7 @@ fun MikaAppRoot(
                                 onAlbumClick = { id -> navController.navigate(MikaRoute.AlbumDetail(id)) },
                                 onPlayAll = { list, shuffle -> viewModel.playAll(list, shuffle) },
                                 onPlaySong = { song, list -> viewModel.playSong(song, list) },
-                                onSongMoreClick = { actionSong = it },
+                                onSongMoreClick = { openSongActionWindow(it) },
                                 onLyricsBadgeLongClick = openFullLyricsForSong,
                                 showLikeButton = settings.showLikeButtonInList,
                                 swipeLeftAction = settings.swipeLeftAction,
@@ -2513,7 +3475,7 @@ fun MikaAppRoot(
                                 isLoading = isLoadingVideos,
                                 sortField = videoSortField,
                                 sortDirection = videoSortDirection,
-                                bottomNavVisible = showBottomNav,
+                                bottomNavVisible = showCompactBottomNav,
                                 onPlayVideo = viewModel::playVideo,
                                 onRemoveVideo = { video -> viewModel.requestMoveVideosToTrash(listOf(video)) },
                                 onSetSort = viewModel::setVideoSort,
@@ -2550,92 +3512,46 @@ fun MikaAppRoot(
                                 onBulkFavoriteVideos = viewModel::bulkSetVideosFavorite,
                                 onRateAndMoodVideo = { rateMoodVideo = it },
                                 scrollToTopTrigger = videosScrollToTopTrigger,
-                                onSelectionModeChange = { active -> isVideoSelectionActive = active }
+                                onSelectionModeChange = { active -> isVideoSelectionActive = active },
+                                hasStoragePermission = hasVideoPermission || videos.isNotEmpty() || settings.videoFolderUris.isNotEmpty(),
+                                onRequestStoragePermission = {
+                                    if (!hasVideoPermission) {
+                                        requestAudioPermissions()
+                                    } else {
+                                        pickVideoFolderLauncher.launch(VideoScanner.suggestedVideosInitialTreeUri())
+                                    }
+                                },
+                                onAddVideosToPlaylist = { list ->
+                                    val ids = viewModel.playlistSongIdsForVideos(list)
+                                    if (ids.isNotEmpty()) {
+                                        playlistSongIdsToAdd = ids
+                                    }
+                                }
                             )
                         }
                         composable<MikaRoute.Playlists> {
-                            Scaffold(
-                                containerColor = Color.Transparent,
-                                topBar = {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .statusBarsPadding()
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        MikaTooltipIconButton(
-                                            description = "Open menu",
-                                            onClick = { coroutineScope.launch { drawerState.open() } },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("playlists_route_drawer_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = MikaIcons.DrawerMenu,
-                                                contentDescription = "Open menu",
-                                                modifier = Modifier.size(mikaScaledIcon(24.dp))
-                                            )
-                                        }
-                                        Text(
-                                            text = "Playlists",
-                                            style = MaterialTheme.typography.headlineMedium.copy(
-                                                fontFamily = LocalMikaHeadingFontFamily.current,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 22.sp
-                                            ),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .padding(horizontal = 6.dp)
-                                        )
-                                        MikaTooltipIconButton(
-                                            description = "Sort playlists",
-                                            onClick = { activeSortSheet = ActiveSortSheet.PLAYLISTS },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("playlists_route_sort_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = MikaIcons.Sort,
-                                                contentDescription = "Sort playlists",
-                                                modifier = Modifier.size(mikaScaledIcon(24.dp))
-                                            )
-                                        }
-                                        MikaTooltipIconButton(
-                                            description = "Search music",
-                                            onClick = { navController.navigate(MikaRoute.Search) },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("playlists_route_search_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = MikaIcons.Search,
-                                                contentDescription = "Search music",
-                                                modifier = Modifier.size(mikaScaledIcon(24.dp))
-                                            )
-                                        }
-                                        MikaTooltipIconButton(
-                                            description = "Settings",
-                                            onClick = {
-                                                navController.navigate(MikaRoute.Settings()) {
-                                                    launchSingleTop = true
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("playlists_route_settings_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = MikaIcons.Settings,
-                                                contentDescription = "Settings",
-                                                modifier = Modifier.size(mikaScaledIcon(24.dp))
-                                            )
-                                        }
-                                    }
+                            val playlistsHeaderState = rememberMikaAutoHideHeaderState()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .statusBarsPadding()
+                                    .nestedScroll(playlistsHeaderState.nestedScrollConnection)
+                            ) {
+                                MikaAutoHideHeaderContainer(state = playlistsHeaderState) {
+                                    MikaGlobalHeader(
+                                        onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
+                                        onOpenSearch = { navController.navigate(MikaRoute.Search()) },
+                                        onOpenSettings = {
+                                            navController.navigate(MikaRoute.Settings()) {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        drawerButtonTestTag = "playlists_route_drawer_button",
+                                        searchButtonTestTag = "playlists_route_search_button",
+                                        settingsButtonTestTag = "playlists_route_settings_button",
+                                        searchDescription = "Search music"
+                                    )
                                 }
-                            ) { innerPadding ->
                                 PlaylistsScreen(
                                     playlists = sortedPlaylists,
                                     favoritesCount = favorites.size,
@@ -2643,15 +3559,41 @@ fun MikaAppRoot(
                                     mostPlayedCount = mostPlayed.size,
                                     recentlyPlayedCount = recentlyPlayed.size,
                                     onCreatePlaylist = { viewModel.createPlaylist(it) },
+                                    onCreateRandomPlaylist = { name -> viewModel.createPlaylist(name, allSongs.shuffled().take(30).map { it.id }) },
                                     onRenamePlaylist = viewModel::renamePlaylist,
                                     onDeletePlaylist = viewModel::deletePlaylist,
                                     onOpenPlaylist = { id -> navController.navigate(MikaRoute.PlaylistDetail(id)) },
                                     onOpenCollection = { type -> navController.navigate(MikaRoute.Collection(type.name)) },
                                     onPlayCollection = playCollection,
+                                    smartPlaylists = smartPlaylists,
+                                    onCreateSmartPlaylist = {
+                                        editingSmartPlaylist = null
+                                        showCreateSmartPlaylist = true
+                                    },
+                                    onEditSmartPlaylist = { spl ->
+                                        showCreateSmartPlaylist = false
+                                        editingSmartPlaylist = spl
+                                    },
+                                    onDeleteSmartPlaylist = viewModel::deleteSmartPlaylist,
+                                    onDuplicateSmartPlaylist = viewModel::duplicateSmartPlaylist,
+                                    onOpenSmartPlaylist = { id -> navController.navigate(MikaRoute.SmartPlaylistDetail(id)) },
+                                    onPlaySmartPlaylist = { item -> viewModel.playSmartPlaylist(item, shuffle = false) },
+                                    onPlayPlaylist = { pl ->
+                                        if (pl.songs.isNotEmpty()) {
+                                            viewModel.playAll(pl.songs, false)
+                                        }
+                                    },
                                     scrollToTopTrigger = playlistsScrollToTopTrigger,
+                                    unifiedEntries = unifiedPlaylists,
+                                    existingNamesLowercase = allPlaylistNamesLowercase,
+                                    currentSortField = settings.playlistSortField,
+                                    currentSortDirection = settings.playlistSortDirection,
+                                    onSelectSort = viewModel::setPlaylistSort,
+                                    pinnedPlaylistKeys = settings.pinnedPlaylistKeys,
+                                    onTogglePinPlaylist = viewModel::togglePinPlaylist,
                                     modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(innerPadding)
+                                        .fillMaxWidth()
+                                        .weight(1f)
                                 )
                             }
                         }
@@ -2685,7 +3627,7 @@ fun MikaAppRoot(
                             SoundControlScreen(
                                 currentSpeed = playbackState.playbackSpeed,
                                 skipSilence = settings.skipSilence,
-                                soundControl = settings.soundControl,
+                                soundControl = activeSoundControl,
                                 equalizerState = equalizerState,
                                 onUpdateSoundControl = viewModel::setSoundControl,
                                 onToggleSkipSilence = viewModel::setSkipSilence,
@@ -2698,42 +3640,141 @@ fun MikaAppRoot(
                                 onBack = { navController.popBackStack() }
                             )
                         }
+
+                        composable<MikaRoute.YouTube> {
+                            val ytModule = remember { resolveYouTubeModule() }
+                            val youTubeMainViewModel: YouTubeMainViewModel = viewModel(
+                                factory = YouTubeMainViewModel.Factory(ytModule.repository, ytModule.sessionLogin)
+                            )
+                            CompositionLocalProvider(
+                                LocalYouTubeImageLoader provides ytModule.imageLoader,
+                                LocalYouTubeSessionLogin provides ytModule.sessionLogin
+                            ) {
+                                YouTubeMainScreen(
+                                    viewModel = youTubeMainViewModel,
+                                    bottomNavVisible = showCompactBottomNav,
+                                    onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
+                                    onOpenSearch = {
+                                        navController.navigate(MikaRoute.Search(initialTab = "YOUTUBE"))
+                                    },
+                                    onOpenWatch = { videoId -> navController.navigate(MikaRoute.YouTubeWatch(videoId)) },
+                                    onOpenChannel = { channelId -> navController.navigate(MikaRoute.YouTubeChannel(channelId)) },
+                                    onOpenPlaylist = { playlistId -> navController.navigate(MikaRoute.YouTubePlaylistDetail(playlistId)) },
+                                    onOpenYouTubeSettings = { navController.navigate(MikaRoute.YouTubeSettings) }
+                                )
+                            }
+                        }
+
+                        composable<MikaRoute.YouTubeChannel> { backStackEntry ->
+                            val route = backStackEntry.toRoute<MikaRoute.YouTubeChannel>()
+                            val ytModule = remember { resolveYouTubeModule() }
+                            val channelVm: YouTubeChannelViewModel = viewModel(
+                                key = "yt_channel_${route.channelId}",
+                                factory = YouTubeChannelViewModel.Factory(route.channelId, ytModule.repository)
+                            )
+                            CompositionLocalProvider(LocalYouTubeImageLoader provides ytModule.imageLoader) {
+                                YouTubeChannelScreen(
+                                    viewModel = channelVm,
+                                    onBack = { navController.popBackStack() },
+                                    onOpenWatch = { videoId -> navController.navigate(MikaRoute.YouTubeWatch(videoId)) },
+                                    onOpenPlaylist = { playlistId -> navController.navigate(MikaRoute.YouTubePlaylistDetail(playlistId)) }
+                                )
+                            }
+                        }
+
+                        composable<MikaRoute.YouTubePlaylistDetail> { backStackEntry ->
+                            val route = backStackEntry.toRoute<MikaRoute.YouTubePlaylistDetail>()
+                            val ytModule = remember { resolveYouTubeModule() }
+                            val plVm: YouTubePlaylistDetailViewModel = viewModel(
+                                key = "yt_pl_${route.playlistId}",
+                                factory = YouTubePlaylistDetailViewModel.Factory(route.playlistId, ytModule.repository)
+                            )
+                            CompositionLocalProvider(LocalYouTubeImageLoader provides ytModule.imageLoader) {
+                                YouTubePlaylistDetailScreen(
+                                    viewModel = plVm,
+                                    onBack = { navController.popBackStack() },
+                                    onOpenWatch = { videoId -> navController.navigate(MikaRoute.YouTubeWatch(videoId)) }
+                                )
+                            }
+                        }
+
+                        composable<MikaRoute.YouTubeWatch> { backStackEntry ->
+                            val route = backStackEntry.toRoute<MikaRoute.YouTubeWatch>()
+                            val ytModule = remember { resolveYouTubeModule() }
+                            val watchVm: YouTubeWatchViewModel = viewModel(
+                                key = "yt_watch_${route.videoId}",
+                                factory = YouTubeWatchViewModel.Factory(
+                                    videoId = route.videoId,
+                                    repository = ytModule.repository,
+                                    sessionController = ytModule.sessionController
+                                )
+                            )
+                            CompositionLocalProvider(LocalYouTubeImageLoader provides ytModule.imageLoader) {
+                                YouTubeWatchScreen(
+                                    viewModel = watchVm,
+                                    onBack = { navController.popBackStack() },
+                                    onOpenChannel = { channelId -> navController.navigate(MikaRoute.YouTubeChannel(channelId)) }
+                                )
+                            }
+                        }
+
+                        composable<MikaRoute.YouTubeSettings> {
+                            val ytModule = remember { resolveYouTubeModule() }
+                            val youTubeSettingsViewModel: YouTubeSettingsViewModel = viewModel(
+                                factory = YouTubeSettingsViewModel.Factory(ytModule.repository, ytModule.sessionLogin)
+                            )
+                            CompositionLocalProvider(
+                                LocalYouTubeImageLoader provides ytModule.imageLoader,
+                                LocalYouTubeSessionLogin provides ytModule.sessionLogin
+                            ) {
+                                YouTubeSettingsScreen(
+                                    viewModel = youTubeSettingsViewModel,
+                                    onBack = { navController.popBackStack() },
+                                    onOpenCacheStorage = { navController.navigate(MikaRoute.YouTubeCacheStorage) }
+                                )
+                            }
+                        }
+
+                        composable<MikaRoute.YouTubeCacheStorage> {
+                            val ytModule = remember { resolveYouTubeModule() }
+                            val youTubeSettingsViewModel: YouTubeSettingsViewModel = viewModel(
+                                factory = YouTubeSettingsViewModel.Factory(ytModule.repository, ytModule.sessionLogin)
+                            )
+                            YouTubeCacheSettingsScreen(
+                                viewModel = youTubeSettingsViewModel,
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
                     }
+                            }
 
-                    // Bottom dock: Audio Mini-Player / Selection Bar / Bottom Navigation Bar
-                    val showSongSelectionDock = !isInPipMode &&
-                        selectedSongIds.isNotEmpty() &&
-                        !isOnLyricsRoute &&
-                        !isOnSoundControlRoute &&
-                        !isOnWidgetSettingsRoute &&
-                        !isOnPlayerStyleRoute &&
-                        !isOnBackupRoute
-                    val showAudioMini = !isInPipMode &&
-                        selectedSongIds.isEmpty() &&
-                        !isVideoSelectionActive &&
-                        !isOnLyricsRoute &&
-                        !isOnSoundControlRoute &&
-                        !isOnWidgetSettingsRoute &&
-                        !isOnPlayerStyleRoute &&
-                        !isOnBackupRoute &&
-                        playbackState.currentSong != null &&
-                        showMiniPlayer
-
-                    if (showAudioMini || showBottomNav || showSongSelectionDock) {
+                    // Bottom dock: Unified Mini-Player (Audio, Local Video, YouTube) / Selection Bar / Bottom Navigation Bar
+                    if (showUnifiedMini || showCompactBottomNav || showSongSelectionDock) {
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
+                                .onSizeChanged { sz ->
+                                    if (!showSongSelectionDock && sz.height > 0 && sz.height != measuredBottomDockHeightPx) {
+                                        measuredBottomDockHeightPx = sz.height
+                                    }
+                                }
                                 .graphicsLayer {
-                                    val t = (playerExpansion.value * 2.5f).coerceIn(0f, 1f)
-                                    translationY = t * size.height
-                                    alpha = 1f - t
+                                    val t = (playerExpansion.value * 1.45f).coerceIn(0f, 1f)
+                                    translationY = t * size.height * 0.92f
+                                    alpha = 1f - (t * 1.15f).coerceIn(0f, 1f)
                                 }
                         ) {
                             if (showSongSelectionDock) {
                                 MikaSelectionBottomBar(
                                     visible = true,
                                     actions = listOf(
+                                        MikaSelectionAction(
+                                            id = "more",
+                                            label = "More",
+                                            icon = MikaIcons.MoreVert,
+                                            onClick = onBulkMoreActionsSelected
+                                        ),
                                         MikaSelectionAction(
                                             id = "favorite",
                                             label = "Favorite",
@@ -2785,36 +3826,147 @@ fun MikaAppRoot(
                                         )
                                     )
                                 )
-                            } else if (showAudioMini) {
-                                MiniPlayer(
-                                    playbackState = playbackState,
-                                    progressFlow = viewModel.playbackProgress,
-                                    artworkAccentPair = artworkColors,
-                                    applyNavigationBarsPadding = !showBottomNav,
-                                    forceTrackColors = settings.forceMiniPlayerTrackColors,
-                                    dismissibleMiniplayer = settings.dismissibleMiniplayer,
-                                    onDismissMiniplayer = {
-                                        showFloatingOverlayMiniPlayer = false
-                                        viewModel.dismissMiniPlayer()
-                                    },
-                                    onOpenFullPlayer = { openFullPlayer() },
-                                    onDragExpansionDelta = onDragExpansionDelta,
-                                    onDragExpansionEnd = onDragExpansionEnd,
-                                    onTogglePlayPause = viewModel.playbackController::togglePlayPause,
-                                    onSkipNext = viewModel.playbackController::skipNext,
-                                    onSkipPrevious = viewModel.playbackController::skipPrevious,
-                                    onSeekTo = viewModel.playbackController::seekTo,
-                                    onToggleFavorite = viewModel::toggleFavorite,
-                                    miniPlayerConfig = settings.miniPlayerConfig,
-                                    playbackIconStyle = settings.playbackIconStyle
-                                )
+                            } else if (showUnifiedMini) {
+                                when (resolvedMiniSource) {
+                                    ActiveMiniMediaSource.AUDIO_OR_SHARED -> {
+                                        MiniPlayer(
+                                            playbackState = playbackState,
+                                            progressFlow = viewModel.playbackProgress,
+                                            artworkAccentPair = artworkColors,
+                                            applyNavigationBarsPadding = !showCompactBottomNav,
+                                            forceTrackColors = settings.forceMiniPlayerTrackColors,
+                                            dismissibleMiniplayer = settings.dismissibleMiniplayer,
+                                            onDismissMiniplayer = {
+                                                showFloatingOverlayMiniPlayer = false
+                                                viewModel.dismissMiniPlayer()
+                                            },
+                                            onOpenFullPlayer = { openFullPlayer() },
+                                            onDragExpansionDelta = onDragExpansionDelta,
+                                            onDragExpansionEnd = onDragExpansionEnd,
+                                            onTogglePlayPause = viewModel.playbackController::togglePlayPause,
+                                            onSkipNext = viewModel.playbackController::skipNext,
+                                            onSkipPrevious = viewModel.playbackController::skipPrevious,
+                                            onSeekTo = viewModel.playbackController::seekTo,
+                                            onToggleFavorite = viewModel::toggleFavorite,
+                                            miniPlayerConfig = settings.miniPlayerConfig,
+                                            playbackIconStyle = settings.playbackIconStyle
+                                        )
+                                    }
+                                    ActiveMiniMediaSource.LOCAL_VIDEO -> {
+                                        val activeVideo = videoState.currentVideo
+                                        if (activeVideo != null) {
+                                            val liveVideo = remember(activeVideo, videos, hiddenVideos) {
+                                                videos.firstOrNull { it.contentUri == activeVideo.contentUri }
+                                                    ?: hiddenVideos.firstOrNull { it.contentUri == activeVideo.contentUri }
+                                                    ?: activeVideo
+                                            }
+                                            val videoMiniProgressFlow = remember {
+                                                MutableStateFlow(PlaybackProgressState())
+                                            }
+                                            LaunchedEffect(videoState.currentVideo?.contentUri) {
+                                                viewModel.videoPositionState.collect { vp ->
+                                                    videoMiniProgressFlow.value = PlaybackProgressState(
+                                                        positionMs = vp.positionMs,
+                                                        durationMs = vp.durationMs
+                                                    )
+                                                }
+                                            }
+                                            MiniPlayer(
+                                                playbackState = PlaybackUiState(
+                                                    currentSong = liveVideo.toUnifiedMiniSong(),
+                                                    queue = videoState.queue.map { it.toUnifiedMiniSong() },
+                                                    currentIndex = videoState.currentIndex.coerceAtLeast(0),
+                                                    isPlaying = videoState.isPlaying
+                                                ),
+                                                progressFlow = videoMiniProgressFlow,
+                                                artworkAccentPair = artworkColors,
+                                                applyNavigationBarsPadding = !showCompactBottomNav,
+                                                forceTrackColors = settings.forceMiniPlayerTrackColors,
+                                                dismissibleMiniplayer = settings.dismissibleMiniplayer,
+                                                isFavoriteOverride = liveVideo.isFavorite,
+                                                onDismissMiniplayer = {
+                                                    viewModel.dismissLocalVideoMiniPlayer()
+                                                },
+                                                onOpenFullPlayer = {
+                                                    viewModel.videoPlaybackController.setFullScreen(true)
+                                                },
+                                                onDragExpansionDelta = {},
+                                                onDragExpansionEnd = { vy ->
+                                                    if (vy < -280f) {
+                                                        viewModel.videoPlaybackController.setFullScreen(true)
+                                                    }
+                                                },
+                                                onTogglePlayPause = viewModel.videoPlaybackController::togglePlayPause,
+                                                onSkipNext = { viewModel.skipSharedQueueFromFullVideo(1) },
+                                                onSkipPrevious = { viewModel.skipSharedQueueFromFullVideo(-1) },
+                                                onSeekTo = viewModel.videoPlaybackController::seekTo,
+                                                onToggleFavorite = { viewModel.toggleVideoFavorite(liveVideo) },
+                                                miniPlayerConfig = settings.miniPlayerConfig,
+                                                playbackIconStyle = settings.playbackIconStyle
+                                            )
+                                        }
+                                    }
+                                    ActiveMiniMediaSource.YOUTUBE -> {
+                                        val yt = youTubeSession
+                                        if (yt != null) {
+                                            val ytModule = remember { resolveYouTubeModule() }
+                                            CompositionLocalProvider(LocalYouTubeImageLoader provides ytModule.imageLoader) {
+                                                MiniPlayer(
+                                                    playbackState = PlaybackUiState(
+                                                        currentSong = yt.toUnifiedMiniSong(),
+                                                        queue = listOf(yt.toUnifiedMiniSong()),
+                                                        currentIndex = 0,
+                                                        isPlaying = yt.isPlaying
+                                                    ),
+                                                    progressFlow = ytModule.sessionController.progress,
+                                                    artworkAccentPair = artworkColors,
+                                                    applyNavigationBarsPadding = !showCompactBottomNav,
+                                                    forceTrackColors = settings.forceMiniPlayerTrackColors,
+                                                    dismissibleMiniplayer = settings.dismissibleMiniplayer,
+                                                    customThumbnailUrl = yt.video.thumbnailUrl,
+                                                    isFavoriteOverride = yt.isLiked,
+                                                    onDismissMiniplayer = {
+                                                        ytModule.sessionController.dismiss()
+                                                    },
+                                                    onOpenFullPlayer = {
+                                                        navController.navigate(MikaRoute.YouTubeWatch(yt.video.id)) {
+                                                            launchSingleTop = true
+                                                        }
+                                                    },
+                                                    onDragExpansionDelta = {},
+                                                    onDragExpansionEnd = { vy ->
+                                                        if (vy < -280f) {
+                                                            navController.navigate(MikaRoute.YouTubeWatch(yt.video.id)) {
+                                                                launchSingleTop = true
+                                                            }
+                                                        }
+                                                    },
+                                                    onTogglePlayPause = ytModule.sessionController::togglePlayPause,
+                                                    onSkipNext = ytModule.sessionController::skipNext,
+                                                    onSkipPrevious = ytModule.sessionController::skipPrevious,
+                                                    onSeekTo = ytModule.sessionController::seekTo,
+                                                    onToggleFavorite = {
+                                                        coroutineScope.launch {
+                                                            val nowLiked = ytModule.repository.toggleLike(yt.video)
+                                                            ytModule.sessionController.updateLike(yt.video.id, nowLiked)
+                                                        }
+                                                    },
+                                                    miniPlayerConfig = settings.miniPlayerConfig,
+                                                    playbackIconStyle = settings.playbackIconStyle
+                                                )
+                                            }
+                                        }
+                                    }
+                                    ActiveMiniMediaSource.NONE -> Unit
+                                }
                             }
 
-                            if (showBottomNav) {
+                            if (showCompactBottomNav) {
                                 val visibleBottomDests = remember(settings.bottomNavOrder, settings.hiddenBottomNavItems) {
                                     (settings.bottomNavOrder + BottomNavDest.entries)
                                         .distinct()
                                         .filter { it !in settings.hiddenBottomNavItems }
+                                        .take(6)
                                         .ifEmpty { listOf(BottomNavDest.HOME) }
                                 }
                                 val visibleLibraryTabs = remember(settings.enabledTabs) {
@@ -2877,10 +4029,13 @@ fun MikaAppRoot(
                                             )
                                         }
                                         val accentColor = MaterialTheme.colorScheme.primary
-                                        val barHeight = if (navStyle == BottomNavStyle.MINIMAL_LINE) 56.dp else 60.dp
-                                        val itemShape = when (navStyle) {
-                                            BottomNavStyle.FLOATING_PILL -> RoundedCornerShape(12.dp)
-                                            else -> RoundedCornerShape(12.dp)
+                                        val barHeight = if (navStyle == BottomNavStyle.MINIMAL_LINE) 56.dp else 62.dp
+                                        val itemShape = RoundedCornerShape(14.dp)
+                                        val pillColor = when (navStyle) {
+                                            BottomNavStyle.CAPSULE_DOCK,
+                                            BottomNavStyle.FLOATING_PILL -> accentColor.copy(alpha = 0.16f)
+                                            BottomNavStyle.CLASSIC_BAR -> accentColor.copy(alpha = 0.12f)
+                                            BottomNavStyle.MINIMAL_LINE -> Color.Transparent
                                         }
                                         if (settings.bottomNavMode == BottomNavMode.LIBRARY_TABS) {
                                             val libNavScrollState = rememberLazyListState()
@@ -2890,22 +4045,48 @@ fun MikaAppRoot(
                                                     libNavScrollState.animateScrollToItem(idx)
                                                 }
                                             }
-                                            val renderLibTab: @Composable (MainTab, Modifier) -> Unit = { tab, itemModifier ->
+                                            val renderLibTab: @Composable (MainTab, Boolean, Modifier) -> Unit = { tab, showPerItemBg, itemModifier ->
                                                 val isSelected = isOnLibraryRoute && selectedTab == tab
+                                                val itemInteraction = remember { MutableInteractionSource() }
+                                                val isPressed by itemInteraction.collectIsPressedAsState()
                                                 val iconVector = when (tab) {
                                                     MainTab.SONGS -> if (isSelected) MikaIcons.MusicNoteBold else MikaIcons.MusicNote
-                                                    MainTab.PLAYLISTS -> MikaIcons.Playlist
                                                     MainTab.ALBUMS -> MikaIcons.Disc
                                                     MainTab.ARTISTS -> MikaIcons.User
                                                     MainTab.GENRES -> MikaIcons.Category
                                                 }
-                                                val itemTint = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
-                                                val itemBg = when (navStyle) {
-                                                    BottomNavStyle.CAPSULE_DOCK,
-                                                    BottomNavStyle.FLOATING_PILL -> if (isSelected) accentColor.copy(alpha = 0.16f) else Color.Transparent
-                                                    BottomNavStyle.CLASSIC_BAR -> if (isSelected) accentColor.copy(alpha = 0.12f) else Color.Transparent
-                                                    BottomNavStyle.MINIMAL_LINE -> Color.Transparent
-                                                }
+                                                val itemTint by animateColorAsState(
+                                                    targetValue = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                                    label = "bottom_lib_tint_${tab.name}"
+                                                )
+                                                val itemBg by animateColorAsState(
+                                                    targetValue = if (showPerItemBg && isSelected) pillColor else Color.Transparent,
+                                                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                                    label = "bottom_lib_bg_${tab.name}"
+                                                )
+                                                val iconScale by animateFloatAsState(
+                                                    targetValue = when {
+                                                        isPressed -> 0.88f
+                                                        isSelected -> 1.10f
+                                                        else -> 1.0f
+                                                    },
+                                                    animationSpec = spring(
+                                                        dampingRatio = 0.65f,
+                                                        stiffness = Spring.StiffnessMedium
+                                                    ),
+                                                    label = "bottom_lib_scale_${tab.name}"
+                                                )
+                                                val labelAlpha by animateFloatAsState(
+                                                    targetValue = if (isSelected) 1f else 0.78f,
+                                                    animationSpec = tween(200),
+                                                    label = "bottom_lib_alpha_${tab.name}"
+                                                )
+                                                val lineIndicatorWidth by animateDpAsState(
+                                                    targetValue = if (navStyle == BottomNavStyle.MINIMAL_LINE && isSelected) 24.dp else 0.dp,
+                                                    animationSpec = MikaMotion.TabIndicatorSpring,
+                                                    label = "bottom_lib_line_${tab.name}"
+                                                )
                                                 Column(
                                                     horizontalAlignment = Alignment.CenterHorizontally,
                                                     verticalArrangement = Arrangement.Center,
@@ -2914,27 +4095,17 @@ fun MikaAppRoot(
                                                         .clip(itemShape)
                                                         .background(itemBg)
                                                         .combinedClickable(
-                                                            onClick = {
-                                                                if (isOnLibraryRoute && selectedTab == tab) {
-                                                                    externalTabRetapTrigger++
-                                                                } else {
-                                                                    viewModel.selectTab(tab)
-                                                                    if (!isOnLibraryRoute) {
-                                                                        navController.navigate(MikaRoute.Library) {
-                                                                            popUpTo(navController.graph.startDestinationId) { inclusive = false }
-                                                                            launchSingleTop = true
-                                                                        }
-                                                                    }
-                                                                }
-                                                            },
+                                                            interactionSource = itemInteraction,
+                                                            indication = null,
+                                                            onClick = { onSelectBottomLibraryTab(tab) },
                                                             onLongClick = { showBottomNavCustomizer = true }
                                                         )
                                                         .testTag("bottom_nav_tab_${tab.name.lowercase()}")
                                                 ) {
-                                                    if (navStyle == BottomNavStyle.MINIMAL_LINE && isSelected) {
+                                                    if (navStyle == BottomNavStyle.MINIMAL_LINE) {
                                                         Box(
                                                             modifier = Modifier
-                                                                .width(22.dp)
+                                                                .width(lineIndicatorWidth)
                                                                 .height(2.5.dp)
                                                                 .clip(CircleShape)
                                                                 .background(accentColor)
@@ -2945,7 +4116,12 @@ fun MikaAppRoot(
                                                         imageVector = iconVector,
                                                         contentDescription = tab.label,
                                                         tint = itemTint,
-                                                        modifier = Modifier.size(mikaScaledIcon(21.dp))
+                                                        modifier = Modifier
+                                                            .size(mikaScaledIcon(21.dp))
+                                                            .graphicsLayer {
+                                                                scaleX = iconScale
+                                                                scaleY = iconScale
+                                                            }
                                                     )
                                                     Spacer(Modifier.height(2.dp))
                                                     Text(
@@ -2956,22 +4132,57 @@ fun MikaAppRoot(
                                                         ),
                                                         color = itemTint,
                                                         maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.graphicsLayer {
+                                                            alpha = labelAlpha
+                                                        }
                                                     )
                                                 }
                                             }
                                             if (visibleLibraryTabs.size <= 5) {
-                                                Row(
+                                                val selectedIdx = if (isOnLibraryRoute) visibleLibraryTabs.indexOf(selectedTab) else -1
+                                                BoxWithConstraints(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .then(innerInsetModifier)
                                                         .height(barHeight)
                                                         .padding(horizontal = 8.dp),
-                                                    horizontalArrangement = Arrangement.SpaceEvenly,
-                                                    verticalAlignment = Alignment.CenterVertically
+                                                    contentAlignment = Alignment.CenterStart
                                                 ) {
-                                                    visibleLibraryTabs.forEach { tab ->
-                                                        renderLibTab(tab, Modifier.weight(1f))
+                                                    val tabCount = visibleLibraryTabs.size.coerceAtLeast(1)
+                                                    val slotWidth = maxWidth / tabCount
+                                                    val indicatorOffsetX by animateDpAsState(
+                                                        targetValue = if (selectedIdx >= 0) slotWidth * selectedIdx else 0.dp,
+                                                        animationSpec = MikaMotion.TabIndicatorSpring,
+                                                        label = "bottom_lib_pill_offset"
+                                                    )
+                                                    val indicatorAlpha by animateFloatAsState(
+                                                        targetValue = if (selectedIdx >= 0 && navStyle != BottomNavStyle.MINIMAL_LINE) 1f else 0f,
+                                                        animationSpec = tween(200),
+                                                        label = "bottom_lib_pill_alpha"
+                                                    )
+                                                    if (navStyle != BottomNavStyle.MINIMAL_LINE) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .width(slotWidth)
+                                                                .height(50.dp)
+                                                                .graphicsLayer {
+                                                                    translationX = indicatorOffsetX.toPx()
+                                                                    alpha = indicatorAlpha
+                                                                }
+                                                                .padding(horizontal = 2.dp)
+                                                                .clip(itemShape)
+                                                                .background(pillColor)
+                                                        )
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        visibleLibraryTabs.forEach { tab ->
+                                                            renderLibTab(tab, false, Modifier.weight(1f))
+                                                        }
                                                     }
                                                 }
                                             } else {
@@ -2988,6 +4199,7 @@ fun MikaAppRoot(
                                                     items(visibleLibraryTabs, key = { it.name }) { tab ->
                                                         renderLibTab(
                                                             tab,
+                                                            true,
                                                             Modifier
                                                                 .widthIn(min = 74.dp)
                                                                 .padding(horizontal = 8.dp)
@@ -2996,131 +4208,169 @@ fun MikaAppRoot(
                                                 }
                                             }
                                         } else {
-                                            Row(
+                                            val selectedDestIdx = visibleBottomDests.indexOfFirst { dest ->
+                                                when (dest) {
+                                                    BottomNavDest.HOME -> isOnHomeRoute
+                                                    BottomNavDest.FOLDERS -> isOnFoldersRoute
+                                                    BottomNavDest.LIBRARY -> isOnLibraryRoute
+                                                    BottomNavDest.PLAYLISTS -> isOnPlaylistsRoute
+                                                    BottomNavDest.VIDEOS -> isOnVideosRoute
+                                                    BottomNavDest.YOUTUBE -> isOnYouTubeRoute
+                                                }
+                                            }
+                                            BoxWithConstraints(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .then(innerInsetModifier)
                                                     .height(barHeight)
                                                     .padding(horizontal = 8.dp),
-                                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                                verticalAlignment = Alignment.CenterVertically
+                                                contentAlignment = Alignment.CenterStart
                                             ) {
-                                                visibleBottomDests.forEach { dest ->
-                                                    val isSelected = when (dest) {
-                                                        BottomNavDest.HOME -> isOnHomeRoute
-                                                        BottomNavDest.FOLDERS -> isOnFoldersRoute
-                                                        BottomNavDest.LIBRARY -> isOnLibraryRoute
-                                                        BottomNavDest.PLAYLISTS -> isOnPlaylistsRoute
-                                                        BottomNavDest.VIDEOS -> isOnVideosRoute
-                                                    }
-                                                    val iconVector = when (dest) {
-                                                        BottomNavDest.HOME -> if (isSelected) MikaIcons.HomeBold else MikaIcons.HomeLinear
-                                                        BottomNavDest.FOLDERS -> if (isSelected) MikaIcons.FolderBold else MikaIcons.Folder
-                                                        BottomNavDest.LIBRARY -> if (isSelected) MikaIcons.MusicNoteBold else MikaIcons.MusicNote
-                                                        BottomNavDest.PLAYLISTS -> if (isSelected) MikaIcons.PlaylistBold else MikaIcons.Playlist
-                                                        BottomNavDest.VIDEOS -> if (isSelected) MikaIcons.VideoBold else MikaIcons.VideoLinear
-                                                    }
-                                                    val itemTint = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
-                                                    val itemBg = when (navStyle) {
-                                                        BottomNavStyle.CAPSULE_DOCK,
-                                                        BottomNavStyle.FLOATING_PILL -> if (isSelected) accentColor.copy(alpha = 0.16f) else Color.Transparent
-                                                        BottomNavStyle.CLASSIC_BAR -> if (isSelected) accentColor.copy(alpha = 0.12f) else Color.Transparent
-                                                        BottomNavStyle.MINIMAL_LINE -> Color.Transparent
-                                                    }
-                                                    Column(
-                                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                                        verticalArrangement = Arrangement.Center,
+                                                val destCount = visibleBottomDests.size.coerceAtLeast(1)
+                                                val slotWidth = maxWidth / destCount
+                                                val indicatorOffsetX by animateDpAsState(
+                                                    targetValue = if (selectedDestIdx >= 0) slotWidth * selectedDestIdx else 0.dp,
+                                                    animationSpec = MikaMotion.TabIndicatorSpring,
+                                                    label = "bottom_dest_pill_offset"
+                                                )
+                                                val indicatorAlpha by animateFloatAsState(
+                                                    targetValue = if (selectedDestIdx >= 0 && navStyle != BottomNavStyle.MINIMAL_LINE) 1f else 0f,
+                                                    animationSpec = tween(200),
+                                                    label = "bottom_dest_pill_alpha"
+                                                )
+                                                val lineOffsetX by animateDpAsState(
+                                                    targetValue = if (selectedDestIdx >= 0) slotWidth * selectedDestIdx else 0.dp,
+                                                    animationSpec = MikaMotion.TabIndicatorSpring,
+                                                    label = "bottom_dest_line_offset"
+                                                )
+                                                if (navStyle != BottomNavStyle.MINIMAL_LINE) {
+                                                    Box(
                                                         modifier = Modifier
-                                                            .weight(1f)
+                                                            .width(slotWidth)
                                                             .height(50.dp)
+                                                            .graphicsLayer {
+                                                                translationX = indicatorOffsetX.toPx()
+                                                                alpha = indicatorAlpha
+                                                            }
+                                                            .padding(horizontal = 2.dp)
                                                             .clip(itemShape)
-                                                            .background(itemBg)
-                                                            .combinedClickable(
-                                                                onClick = {
-                                                                    when (dest) {
-                                                                        BottomNavDest.HOME -> {
-                                                                            if (!isOnHomeRoute) {
-                                                                                navController.navigate(MikaRoute.Home) {
-                                                                                    popUpTo(navController.graph.startDestinationId) { inclusive = false }
-                                                                                    launchSingleTop = true
-                                                                                }
-                                                                            } else {
-                                                                                homeScrollToTopTrigger++
-                                                                            }
-                                                                        }
-                                                                        BottomNavDest.FOLDERS -> {
-                                                                            if (!isOnFoldersRoute) {
-                                                                                navController.navigate(MikaRoute.Folders) {
-                                                                                    popUpTo(navController.graph.startDestinationId) { inclusive = false }
-                                                                                    launchSingleTop = true
-                                                                                }
-                                                                            } else {
-                                                                                foldersScrollToTopTrigger++
-                                                                            }
-                                                                        }
-                                                                        BottomNavDest.LIBRARY -> {
-                                                                            if (!isOnLibraryRoute) {
-                                                                                navController.navigate(MikaRoute.Library) {
-                                                                                    popUpTo(navController.graph.startDestinationId) { inclusive = false }
-                                                                                    launchSingleTop = true
-                                                                                }
-                                                                            } else {
-                                                                                externalTabRetapTrigger++
-                                                                            }
-                                                                        }
-                                                                        BottomNavDest.PLAYLISTS -> {
-                                                                            if (!isOnPlaylistsRoute) {
-                                                                                navController.navigate(MikaRoute.Playlists) {
-                                                                                    popUpTo(navController.graph.startDestinationId) { inclusive = false }
-                                                                                    launchSingleTop = true
-                                                                                }
-                                                                            } else {
-                                                                                playlistsScrollToTopTrigger++
-                                                                            }
-                                                                        }
-                                                                        BottomNavDest.VIDEOS -> {
-                                                                            if (!isOnVideosRoute) {
-                                                                                navController.navigate(MikaRoute.Videos) {
-                                                                                    popUpTo(navController.graph.startDestinationId) { inclusive = false }
-                                                                                    launchSingleTop = true
-                                                                                }
-                                                                            } else {
-                                                                                videosScrollToTopTrigger++
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                },
-                                                                onLongClick = { showBottomNavCustomizer = true }
-                                                            )
-                                                            .testTag("bottom_nav_${dest.name.lowercase()}")
+                                                            .background(pillColor)
+                                                    )
+                                                } else if (selectedDestIdx >= 0) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopStart)
+                                                            .width(slotWidth)
+                                                            .padding(top = 4.dp)
+                                                            .graphicsLayer {
+                                                                translationX = lineOffsetX.toPx()
+                                                            },
+                                                        contentAlignment = Alignment.Center
                                                     ) {
-                                                        if (navStyle == BottomNavStyle.MINIMAL_LINE && isSelected) {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .width(22.dp)
-                                                                    .height(2.5.dp)
-                                                                    .clip(CircleShape)
-                                                                    .background(accentColor)
-                                                            )
-                                                            Spacer(Modifier.height(3.dp))
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .width(24.dp)
+                                                                .height(2.5.dp)
+                                                                .clip(CircleShape)
+                                                                .background(accentColor)
+                                                        )
+                                                    }
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    visibleBottomDests.forEachIndexed { idx, dest ->
+                                                        val isSelected = idx == selectedDestIdx
+                                                        val itemInteraction = remember { MutableInteractionSource() }
+                                                        val isPressed by itemInteraction.collectIsPressedAsState()
+                                                        val iconVector = when (dest) {
+                                                            BottomNavDest.HOME -> if (isSelected) MikaIcons.HomeBold else MikaIcons.HomeLinear
+                                                            BottomNavDest.FOLDERS -> if (isSelected) MikaIcons.FolderBold else MikaIcons.Folder
+                                                            BottomNavDest.LIBRARY -> if (isSelected) MikaIcons.MusicNoteBold else MikaIcons.MusicNote
+                                                            BottomNavDest.PLAYLISTS -> if (isSelected) MikaIcons.PlaylistBold else MikaIcons.Playlist
+                                                            BottomNavDest.VIDEOS -> if (isSelected) MikaIcons.VideoBold else MikaIcons.VideoLinear
+                                                            BottomNavDest.YOUTUBE -> if (isSelected) MikaIcons.YoutubeBold else MikaIcons.Youtube
                                                         }
-                                                        Icon(
-                                                            imageVector = iconVector,
-                                                            contentDescription = dest.label,
-                                                            tint = itemTint,
-                                                            modifier = Modifier.size(mikaScaledIcon(21.dp))
+                                                        val itemTint by animateColorAsState(
+                                                            targetValue = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                                            label = "bottom_dest_tint_${dest.name}"
                                                         )
-                                                        Spacer(Modifier.height(2.dp))
-                                                        Text(
-                                                            text = dest.label,
-                                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                                fontSize = 11.sp,
-                                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                                                        val iconScale by animateFloatAsState(
+                                                            targetValue = when {
+                                                                isPressed -> 0.88f
+                                                                isSelected -> 1.10f
+                                                                else -> 1.0f
+                                                            },
+                                                            animationSpec = spring(
+                                                                dampingRatio = 0.65f,
+                                                                stiffness = Spring.StiffnessMedium
                                                             ),
-                                                            color = itemTint,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
+                                                            label = "bottom_dest_scale_${dest.name}"
                                                         )
+                                                        Column(
+                                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                                            verticalArrangement = Arrangement.Center,
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .height(50.dp)
+                                                                .clip(itemShape)
+                                                                .combinedClickable(
+                                                                    interactionSource = itemInteraction,
+                                                                    indication = null,
+                                                                    onClick = { onNavigateBottomDest(dest) },
+                                                                    onLongClick = { showBottomNavCustomizer = true }
+                                                                )
+                                                                .testTag("bottom_nav_${dest.name.lowercase()}")
+                                                        ) {
+                                                            if (navStyle == BottomNavStyle.MINIMAL_LINE) {
+                                                                Spacer(Modifier.height(4.dp))
+                                                            }
+                                                            Icon(
+                                                                imageVector = iconVector,
+                                                                contentDescription = dest.label,
+                                                                tint = itemTint,
+                                                                modifier = Modifier
+                                                                    .size(mikaScaledIcon(21.dp))
+                                                                    .graphicsLayer {
+                                                                        scaleX = iconScale
+                                                                        scaleY = iconScale
+                                                                    }
+                                                            )
+                                                            AnimatedVisibility(
+                                                                visible = isSelected,
+                                                                enter = fadeIn(tween(180, delayMillis = 25)) +
+                                                                    expandVertically(
+                                                                        animationSpec = spring(
+                                                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                                                            stiffness = Spring.StiffnessMediumLow
+                                                                        )
+                                                                    ),
+                                                                exit = fadeOut(tween(120)) +
+                                                                    shrinkVertically(
+                                                                        animationSpec = spring(
+                                                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                                                            stiffness = Spring.StiffnessMedium
+                                                                        )
+                                                                    )
+                                                            ) {
+                                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                                    Spacer(Modifier.height(2.dp))
+                                                                    Text(
+                                                                        text = dest.label,
+                                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                                            fontSize = 11.sp,
+                                                                            fontWeight = FontWeight.Bold
+                                                                        ),
+                                                                        color = itemTint,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -3131,65 +4381,148 @@ fun MikaAppRoot(
                         }
                     }
 
-                    // Floating PiP Video Window overlay (only shown when manually enabled from video player More menu)
-                    val showMiniVideoPip = isFloatingMiniPlayerManuallyEnabled &&
-                        !isInPipMode &&
-                        !isOnLyricsRoute &&
-                        !isOnSoundControlRoute &&
-                        videoState.currentVideo != null &&
-                        !videoState.isFullScreenOpen &&
-                        !isPlayerMostlyExpanded
                     val isAnyVideoUiVisible = videoState.currentVideo != null &&
-                        (videoState.isFullScreenOpen || showMiniVideoPip || isInPipMode)
+                        (videoState.isFullScreenOpen || isInPipMode)
                     LaunchedEffect(isAnyVideoUiVisible, isInPipMode) {
                         viewModel.videoPlaybackController.setUiVisibilityState(
                             visible = isAnyVideoUiVisible,
                             inPipMode = isInPipMode
                         )
                     }
-                    LaunchedEffect(showMiniVideoPip) {
-                        onMiniVideoVisibleChanged(showMiniVideoPip)
-                    }
-                    if (showMiniVideoPip) {
-                        FloatingVideoPipOverlay(
-                            videoState = videoState,
-                            videoAspectRatio = videoAspectRatio,
-                            bottomNavVisible = showBottomNav,
-                            onAttachTextureView = viewModel.videoPlaybackController::attachTextureView,
-                            onDetachTextureView = viewModel.videoPlaybackController::detachTextureView,
-                            onExpand = { viewModel.videoPlaybackController.setFullScreen(true) },
-                            onTogglePlayPause = viewModel.videoPlaybackController::togglePlayPause,
-                            onSkipNext = { viewModel.skipSharedQueueFromFullVideo(1) },
-                            onSkipPrevious = { viewModel.skipSharedQueueFromFullVideo(-1) },
-                            onSeekTo = viewModel.videoPlaybackController::seekTo,
-                            onDismiss = {
-                                isFloatingMiniPlayerManuallyEnabled = false
-                                viewModel.videoPlaybackController.stopAndDismiss()
-                            },
-                            positionStateFlow = viewModel.videoPositionState,
-                            scaleFactor = miniPipScale,
-                            onScaleFactorChange = { miniPipScale = it },
-                            corner = miniPipCorner,
-                            onCornerChange = { miniPipCorner = it },
-                            onVideoSurfaceBoundsChanged = onMiniVideoBoundsChanged,
-                            modifier = Modifier.zIndex(15f)
-                        )
-                    }
+                        } // End center/left content pane Box
+
+                        if (rightPaneFraction > 0.001f) {
+                            val currentFavorite = playbackState.currentSong?.let { song ->
+                                song.id in favoriteSongIds || song.isFavorite
+                            } == true
+                            val desktopTrackWaveform by viewModel.trackWaveform.collectAsStateWithLifecycle()
+                            DesktopNowPlayingPane(
+                                playbackState = playbackState,
+                                isFavorite = currentFavorite,
+                                isEqualizerEnabled = equalizerState.enabled,
+                                progressFlow = viewModel.playbackProgress,
+                                lyrics = currentLyrics,
+                                artworkAccentPair = artworkColors,
+                                sleepTimerState = sleepTimerState,
+                                skipIntervalSec = settings.skipIntervalSec,
+                                trackWaveform = desktopTrackWaveform,
+                                liveWaveformHistoryFlow = viewModel.liveWaveformHistory,
+                                settings = settings,
+                                hasLibrarySongs = allSongs.isNotEmpty(),
+                                attachVideoSurface = !showFullPlayer && !isFullVideoActive && !isInPipMode,
+                                onShuffleAll = { viewModel.playAll(allSongs, true) },
+                                onExpandToFullScreen = { openFullPlayer() },
+                                onTogglePlayPause = viewModel.playbackController::togglePlayPause,
+                                onSkipNext = viewModel.playbackController::skipNext,
+                                onSkipPrevious = viewModel.playbackController::skipPrevious,
+                                onSeekTo = viewModel.playbackController::seekTo,
+                                onSeekRelative = viewModel.playbackController::seekRelative,
+                                onSeekRelativeHoldTick = { delta ->
+                                    viewModel.playbackController.seekRelative(delta, persistToDisk = false)
+                                },
+                                onFlushSeekPosition = viewModel.playbackController::flushSeekPosition,
+                                onCyclePlayMode = viewModel.playbackController::cyclePlayMode,
+                                onSetRepeatStopOnLastTrack = viewModel.playbackController::setRepeatStopOnLastTrack,
+                                onSetRepeatCurrentTrack = viewModel.playbackController::setRepeatCurrentTrack,
+                                onSetRepeatForMoreTimes = viewModel.playbackController::setRepeatForMoreTimes,
+                                onSetRepeatAllQueue = viewModel.playbackController::setRepeatAllQueue,
+                                onBeginHoldFastForward = viewModel.playbackController::beginHoldFastForward,
+                                onEndHoldFastForward = viewModel.playbackController::endHoldFastForward,
+                                onBeginHoldRewind = viewModel.playbackController::beginHoldRewind,
+                                onStepHoldRewind = viewModel.playbackController::stepHoldRewind,
+                                onEndHoldRewind = viewModel.playbackController::endHoldRewind,
+                                onToggleFavorite = viewModel::toggleFavorite,
+                                onRateAndMood = { rateMoodSong = it },
+                                onSaveArtwork = viewModel::saveArtworkToMikaFolder,
+                                onInspectArtworkDetails = viewModel::inspectArtworkDetails,
+                                onOpenSpeedPitch = { showSpeedPitchSheet = true },
+                                onResetSpeedPitch = {
+                                    viewModel.setSoundControl(
+                                        settings.soundControl.copy(pitchSemitones = 0f, linkPitchToSpeed = false),
+                                        speedOverride = 1.0f
+                                    )
+                                },
+                                onOpenEqualizer = {
+                                    if (!isOnSoundControlRoute) {
+                                        navController.navigate(MikaRoute.SoundControl) { launchSingleTop = true }
+                                    }
+                                },
+                                onOpenPlayerEditing = {
+                                    navController.navigate(MikaRoute.PlayerSettings) { launchSingleTop = true }
+                                },
+                                onResetEqualizer = viewModel::resetEqualizer,
+                                onOpenQueue = { showQueueSheet = true },
+                                onOpenSleepTimer = { showSleepTimerSheet = true },
+                                onCancelSleepTimer = viewModel.playbackController::cancelSleepTimer,
+                                onOpenFullLyrics = {
+                                    if (!isOnLyricsRoute) {
+                                        navController.navigate(MikaRoute.Lyrics) { launchSingleTop = true }
+                                    }
+                                },
+                                onImportLyrics = { importLyricsLauncher.launch(arrayOf("*/*")) },
+                                onEditTags = { tagEditorSongs = listOf(it) },
+                                onShowSongInfo = { infoSong = it },
+                                onMoreClick = { openSongActionWindow(it) },
+                                onOpenPlayerBackground = { showPlayerBackgroundDialog = true },
+                                onShareSong = { viewModel.shareSong(context, it) },
+                                onOpenSoundControl = {
+                                    if (!isOnSoundControlRoute) {
+                                        navController.navigate(MikaRoute.SoundControl) { launchSingleTop = true }
+                                    }
+                                },
+                                onUpdateFullPlayerConfig = viewModel::saveFullPlayerConfig,
+                                playbackVideoAspectRatio = playbackVideoAspectRatio,
+                                onAttachVideoSurface = viewModel.playbackController::attachVideoSurfaceView,
+                                onDetachVideoSurface = viewModel.playbackController::detachVideoSurfaceView,
+                                onExpandVideoPlayer = { s ->
+                                    returnToFullPlayerAfterVideoExit = true
+                                    viewModel.expandLibraryVideoToFullVideo(s)
+                                },
+                                onCopyOrMoveTrack = { s ->
+                                    viewModel.refreshDeviceFolders()
+                                    folderTransferInitialMove = false
+                                    folderTransferSongs = listOf(s)
+                                },
+                                modifier = Modifier
+                                    .weight(rightPaneFraction)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    } // End adaptive Row
                 }
-            }
             }
 
             // Full-Screen Player Overlay with continuous 1:1 finger-drag expansion/minimize morph
-            if (!isInPipMode && playbackState.currentSong != null && showFullPlayer) {
+            if (!isInPipMode && !isFullVideoActive && playbackState.currentSong != null && showFullPlayer) {
                 val currentFavorite = playbackState.currentSong?.let { song ->
                     song.id in favoriteSongIds || song.isFavorite
                 } == true
+                val fullPlayerTrackWaveform by viewModel.trackWaveform.collectAsStateWithLifecycle()
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            translationY = (1f - playerExpansion.value) * maxHeightPx
-                            alpha = (playerExpansion.value * 5f).coerceIn(0f, 1f)
+                            alpha = (playerExpansion.value.coerceIn(0f, 1f) * 0.55f).coerceIn(0f, 0.55f)
+                        }
+                        .background(Color.Black)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(actionDialogBlurModifier)
+                        .graphicsLayer {
+                            val exp = playerExpansion.value.coerceIn(0f, 1f)
+                            val cornerPx = ((1f - exp) * 28.dp.toPx()).coerceAtLeast(0f)
+                            translationY = (1f - exp) * maxHeightPx
+                            val scale = 0.95f + 0.05f * exp
+                            scaleX = scale
+                            scaleY = scale
+                            alpha = (exp * 3.5f).coerceIn(0f, 1f)
+                            shape = RoundedCornerShape(
+                                topStart = cornerPx.toDp(),
+                                topEnd = cornerPx.toDp()
+                            )
+                            clip = exp < 0.999f
                         }
                 ) {
                     FullPlayerScreen(
@@ -3201,7 +4534,7 @@ fun MikaAppRoot(
                         artworkAccentPair = artworkColors,
                         sleepTimerState = sleepTimerState,
                         skipIntervalSec = settings.skipIntervalSec,
-                        trackWaveform = trackWaveform,
+                        trackWaveform = fullPlayerTrackWaveform,
                         liveWaveformHistoryFlow = viewModel.liveWaveformHistory,
                         onMinimize = { minimizeFullPlayer() },
                         onDragExpansionDelta = onDragExpansionDelta,
@@ -3236,7 +4569,11 @@ fun MikaAppRoot(
                                 speedOverride = 1.0f
                             )
                         },
-                        onOpenEqualizer = { showEqualizerSheet = true },
+                        onOpenEqualizer = { showSoundControlFromPlayer = true },
+                        onOpenPlayerEditing = {
+                            minimizeFullPlayer()
+                            navController.navigate(MikaRoute.PlayerSettings) { launchSingleTop = true }
+                        },
                         onResetEqualizer = viewModel::resetEqualizer,
                         onOpenQueue = { showQueueSheet = true },
                         onOpenSleepTimer = { showSleepTimerSheet = true },
@@ -3248,7 +4585,7 @@ fun MikaAppRoot(
                         onImportLyrics = { importLyricsLauncher.launch(arrayOf("*/*")) },
                         onEditTags = { tagEditorSongs = listOf(it) },
                         onShowSongInfo = { infoSong = it },
-                        onMoreClick = { actionSong = it },
+                        onMoreClick = { openSongActionWindow(it) },
                         settings = settings,
                         onOpenPlayerBackground = { showPlayerBackgroundDialog = true },
                         onShareSong = { viewModel.shareSong(context, it) },
@@ -3260,9 +4597,7 @@ fun MikaAppRoot(
                         onAttachVideoSurface = viewModel.playbackController::attachVideoSurfaceView,
                         onDetachVideoSurface = viewModel.playbackController::detachVideoSurfaceView,
                         onExpandVideoPlayer = { s ->
-                            isFloatingMiniPlayerManuallyEnabled = false
                             returnToFullPlayerAfterVideoExit = true
-                            minimizeFullPlayer()
                             viewModel.expandLibraryVideoToFullVideo(s)
                         },
                         onCopyOrMoveTrack = { s ->
@@ -3285,292 +4620,488 @@ fun MikaAppRoot(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         BackHandler { showSoundControlFromPlayer = false }
-                        SoundControlScreen(
-                            currentSpeed = playbackState.playbackSpeed,
-                            skipSilence = settings.skipSilence,
-                            soundControl = settings.soundControl,
-                            equalizerState = equalizerState,
-                            onUpdateSoundControl = viewModel::setSoundControl,
-                            onToggleSkipSilence = viewModel::setSkipSilence,
-                            onEqToggle = viewModel::setEqEnabled,
-                            onEqSelectPreset = viewModel::applyEqPreset,
-                            onEqBandChange = viewModel::updateEqBand,
-                            onEqBassBoostChange = viewModel::updateBassBoost,
-                            onEqVirtualizerChange = viewModel::updateVirtualizer,
-                            onEqReset = viewModel::resetEqualizer,
-                            onBack = { showSoundControlFromPlayer = false }
+                        CompositionLocalProvider(LocalMikaMiniPlayerBottomInset provides 0.dp) {
+                            SoundControlScreen(
+                                currentSpeed = playbackState.playbackSpeed,
+                                skipSilence = settings.skipSilence,
+                                soundControl = activeSoundControl,
+                                equalizerState = equalizerState,
+                                onUpdateSoundControl = viewModel::setSoundControl,
+                                onToggleSkipSilence = viewModel::setSkipSilence,
+                                onEqToggle = viewModel::setEqEnabled,
+                                onEqSelectPreset = viewModel::applyEqPreset,
+                                onEqBandChange = viewModel::updateEqBand,
+                                onEqBassBoostChange = viewModel::updateBassBoost,
+                                onEqVirtualizerChange = viewModel::updateVirtualizer,
+                                onEqReset = viewModel::resetEqualizer,
+                                onBack = { showSoundControlFromPlayer = false }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Full-Screen Video Player Overlay (smooth fade+scale over audio/library screen; zero delay in System PiP)
+            if (isInPipMode) {
+                val activeSong = playbackState.currentSong
+                val useLyricsPip = activeSong != null &&
+                    PipContentMode.LYRICS in settings.enabledPipModes &&
+                    (!currentLyrics?.lines.isNullOrEmpty() || PipContentMode.ARTWORK !in settings.enabledPipModes)
+                val useArtworkPip = activeSong != null && PipContentMode.ARTWORK in settings.enabledPipModes
+                if (videoState.currentVideo != null) {
+                    SystemPipVideoSurface(
+                        isPlaying = videoState.isPlaying,
+                        videoAspectRatio = videoAspectRatio,
+                        onAttachSurface = viewModel.videoPlaybackController::attachSurfaceView,
+                        onDetachSurface = viewModel.videoPlaybackController::detachSurfaceView,
+                        modifier = Modifier.zIndex(20f)
+                    )
+                } else if (activeSong?.isVideoTrack() == true) {
+                    SystemPipVideoSurface(
+                        isPlaying = playbackState.isPlaying,
+                        videoAspectRatio = playbackVideoAspectRatio,
+                        onAttachSurface = viewModel.playbackController::attachVideoSurfaceView,
+                        onDetachSurface = viewModel.playbackController::detachVideoSurfaceView,
+                        modifier = Modifier.zIndex(20f)
+                    )
+                } else if (activeSong != null && useLyricsPip) {
+                    SystemPipAudioLyricsOverlay(
+                        song = activeSong,
+                        lyrics = currentLyrics,
+                        progressFlow = viewModel.playbackProgress,
+                        isPlaying = playbackState.isPlaying,
+                        artworkColors = artworkColors,
+                        modifier = Modifier.zIndex(20f)
+                    )
+                } else if (activeSong != null && useArtworkPip) {
+                    SystemPipAudioArtworkOverlay(
+                        song = activeSong,
+                        progressFlow = viewModel.playbackProgress,
+                        isPlaying = playbackState.isPlaying,
+                        artworkColors = artworkColors,
+                        modifier = Modifier.zIndex(20f)
+                    )
+                }
+            } else {
+                AnimatedVisibility(
+                    visible = isFullVideoActive,
+                    enter = fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)) +
+                        scaleIn(initialScale = 0.96f, animationSpec = tween(240, easing = FastOutSlowInEasing)),
+                    exit = fadeOut(animationSpec = tween(220, easing = FastOutSlowInEasing)) +
+                        scaleOut(targetScale = 0.96f, animationSpec = tween(220, easing = FastOutSlowInEasing)),
+                    modifier = Modifier.zIndex(20f)
+                ) {
+                    val renderState = if (isFullVideoActive) videoState else cachedExitVideoState
+                    val activeVideo = renderState?.currentVideo
+                    if (renderState != null && activeVideo != null) {
+                        val liveActiveVideo = videos.firstOrNull { it.contentUri == activeVideo.contentUri }
+                            ?: hiddenVideos.firstOrNull { it.contentUri == activeVideo.contentUri }
+                            ?: activeVideo
+                        FullVideoPlayerScreen(
+                            videoState = if (liveActiveVideo != activeVideo) {
+                                renderState.copy(currentVideo = liveActiveVideo)
+                            } else {
+                                renderState
+                            },
+                            videoAspectRatio = videoAspectRatio,
+                            onMinimize = {
+                                val shouldReturnToAudio = returnToFullPlayerAfterVideoExit
+                                returnToFullPlayerAfterVideoExit = false
+                                if (shouldReturnToAudio && playbackState.queue.isNotEmpty()) {
+                                    coroutineScope.launch { playerExpansion.snapTo(1f) }
+                                }
+                                viewModel.returnFromFullVideoToMusicPlayer(reopenFullPlayer = shouldReturnToAudio)
+                            },
+                            onAttachSurface = { sv ->
+                                if (isFullVideoActive && !isInPipMode) {
+                                    viewModel.videoPlaybackController.attachSurfaceView(sv)
+                                }
+                            },
+                            onDetachSurface = viewModel.videoPlaybackController::detachSurfaceView,
+                            onAttachTextureView = { tv ->
+                                if (isFullVideoActive && !isInPipMode) {
+                                    viewModel.videoPlaybackController.attachTextureView(tv)
+                                }
+                            },
+                            onDetachTextureView = viewModel.videoPlaybackController::detachTextureView,
+                            systemHideStatusBar = settings.hideStatusBar,
+                            onTogglePlayPause = viewModel.videoPlaybackController::togglePlayPause,
+                            onSeekTo = viewModel.videoPlaybackController::seekTo,
+                            onSeekRelative = viewModel.videoPlaybackController::seekRelative,
+                            onSkipNext = { viewModel.skipSharedQueueFromFullVideo(1) },
+                            onSkipPrevious = { viewModel.skipSharedQueueFromFullVideo(-1) },
+                            onSetSpeed = viewModel::setSharedPlaybackSpeed,
+                            onSetTemporarySpeed = { speed ->
+                                viewModel.videoPlaybackController.setPlaybackSpeed(speed, isTemporary = true)
+                            },
+                            onReleaseTemporarySpeed = viewModel.videoPlaybackController::releaseTemporarySpeed,
+                            onCycleResizeMode = viewModel.videoPlaybackController::cycleResizeMode,
+                            onToggleLock = viewModel.videoPlaybackController::toggleControlsLocked,
+                            onToggleMute = viewModel.videoPlaybackController::toggleMute,
+                            onCycleRepeatMode = viewModel.videoPlaybackController::cycleRepeatMode,
+                            isInPipMode = false,
+                            onEnterPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) onEnterPip else null,
+                            onVideoSurfaceBoundsChanged = onFullScreenVideoBoundsChanged,
+                            positionStateFlow = viewModel.videoPositionState,
+                            hasMeasuredVideoAspectRatio = hasMeasuredVideoAspectRatio,
+                            playbackError = videoPlaybackError,
+                            audioTracks = videoAudioTracks,
+                            subtitleTracks = videoSubtitleTracks,
+                            subtitleCuesFlow = viewModel.videoSubtitleCues,
+                            resumedBanner = videoResumedBanner,
+                            onSelectAudioTrack = viewModel.videoPlaybackController::selectAudioTrack,
+                            onSelectSubtitleTrack = viewModel.videoPlaybackController::selectSubtitleTrack,
+                            onLoadExternalSubtitle = viewModel.videoPlaybackController::loadExternalSubtitle,
+                            onClearError = viewModel.videoPlaybackController::clearPlaybackError,
+                            onCloseFromError = {
+                                returnToFullPlayerAfterVideoExit = false
+                                viewModel.videoPlaybackController.stopAndDismiss()
+                                if (playbackState.currentSong != null) {
+                                    openFullPlayer()
+                                }
+                            },
+                            onConsumeResumedBanner = viewModel.videoPlaybackController::consumeResumedBanner,
+                            autoRotateEnabled = settings.autoRotateVideo,
+                            orientationMode = settings.videoOrientationMode,
+                            seekStepSec = settings.videoSeekStepSec,
+                            doubleTapToSeekEnabled = settings.videoDoubleTapToSeek,
+                            longPress2xSpeedEnabled = settings.videoLongPress2xSpeed,
+                            doubleTapToPauseEnabled = settings.videoDoubleTapToPause,
+                            horizontalSwipeSeekEnabled = settings.videoHorizontalSwipeSeek,
+                            rightSwipeVolumeEnabled = settings.videoRightSwipeVolume,
+                            leftSwipeBrightnessEnabled = settings.videoLeftSwipeBrightness,
+                            sharedQueue = playbackState.queue,
+                            sharedQueueIndex = playbackState.currentIndex,
+                            onSelectSharedQueueIndex = viewModel::selectSharedQueueIndexFromFullVideo,
+                            onSelectVideoQueueIndex = viewModel.videoPlaybackController::skipToIndex,
+                            soundControlContent = { onClose ->
+                                CompositionLocalProvider(LocalMikaMiniPlayerBottomInset provides 0.dp) {
+                                    SoundControlScreen(
+                                        currentSpeed = playbackState.playbackSpeed,
+                                        skipSilence = settings.skipSilence,
+                                        soundControl = activeSoundControl,
+                                        equalizerState = equalizerState,
+                                        onUpdateSoundControl = viewModel::setSoundControl,
+                                        onToggleSkipSilence = viewModel::setSkipSilence,
+                                        onEqToggle = viewModel::setEqEnabled,
+                                        onEqSelectPreset = viewModel::applyEqPreset,
+                                        onEqBandChange = viewModel::updateEqBand,
+                                        onEqBassBoostChange = viewModel::updateBassBoost,
+                                        onEqVirtualizerChange = viewModel::updateVirtualizer,
+                                        onEqReset = viewModel::resetEqualizer,
+                                        onBack = onClose
+                                    )
+                                }
+                            },
+                            onToggleFavorite = { viewModel.toggleVideoFavorite(liveActiveVideo) },
+                            onOpenRateAndMood = { rateMoodVideo = liveActiveVideo },
+                            onShowVideoInfo = { infoVideo = liveActiveVideo },
+                            onCopyVideo = {
+                                viewModel.refreshVideoFolders()
+                                folderTransferInitialMove = false
+                                folderTransferVideos = listOf(liveActiveVideo)
+                            },
+                            onMoveVideo = {
+                                viewModel.refreshVideoFolders()
+                                folderTransferInitialMove = true
+                                folderTransferVideos = listOf(liveActiveVideo)
+                            },
+                            onShareVideo = { viewModel.shareVideo(context, liveActiveVideo) },
+                            onDeleteVideo = { viewModel.requestMoveVideosToTrash(listOf(liveActiveVideo)) },
+                            volumeBoostEnabled = activeSoundControl.loudnessEnhancerEnabled,
+                            volumeBoostDb = activeSoundControl.preAmpDb,
+                            onSetVolumeBoostDb = { db ->
+                                val clamped = db.coerceIn(0f, 15f)
+                                val enabled = clamped > 0.05f
+                                if (activeSoundControl.loudnessEnhancerEnabled != enabled ||
+                                    kotlin.math.abs(activeSoundControl.preAmpDb - clamped) >= 0.05f
+                                ) {
+                                    viewModel.setSoundControl(
+                                        activeSoundControl.copy(
+                                            loudnessEnhancerEnabled = enabled,
+                                            preAmpDb = clamped
+                                        )
+                                    )
+                                }
+                            },
+                            onLogSurfaceCount = { ev ->
+                                viewModel.videoPlaybackController.logAttachedSurfaceCount(ev)
+                            },
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
             }
 
-            // Full-Screen Video Player Overlay (also hosts clean PiP surface when entered from fullscreen)
-            if (videoState.currentVideo != null && videoState.isFullScreenOpen) {
-                val activeVideo = videoState.currentVideo
-                val liveActiveVideo = activeVideo?.let { cur ->
-                    videos.firstOrNull { it.contentUri == cur.contentUri }
-                        ?: hiddenVideos.firstOrNull { it.contentUri == cur.contentUri }
-                        ?: cur
-                }
-                FullVideoPlayerScreen(
-                    videoState = if (liveActiveVideo != null && liveActiveVideo != activeVideo) {
-                        videoState.copy(currentVideo = liveActiveVideo)
-                    } else {
-                        videoState
-                    },
-                    videoAspectRatio = videoAspectRatio,
-                    onMinimize = {
-                        if (isFloatingMiniPlayerManuallyEnabled) {
-                            viewModel.videoPlaybackController.setFullScreen(false)
-                        } else {
-                            returnToFullPlayerAfterVideoExit = false
-                            viewModel.returnFromFullVideoToMusicPlayer()
-                        }
-                    },
-                    onAttachSurface = viewModel.videoPlaybackController::attachSurfaceView,
-                    onDetachSurface = viewModel.videoPlaybackController::detachSurfaceView,
-                    onTogglePlayPause = viewModel.videoPlaybackController::togglePlayPause,
-                    onSeekTo = viewModel.videoPlaybackController::seekTo,
-                    onSeekRelative = viewModel.videoPlaybackController::seekRelative,
-                    onSkipNext = { viewModel.skipSharedQueueFromFullVideo(1) },
-                    onSkipPrevious = { viewModel.skipSharedQueueFromFullVideo(-1) },
-                    onSetSpeed = viewModel.videoPlaybackController::setPlaybackSpeed,
-                    onCycleResizeMode = viewModel.videoPlaybackController::cycleResizeMode,
-                    onToggleLock = viewModel.videoPlaybackController::toggleControlsLocked,
-                    onToggleMute = viewModel.videoPlaybackController::toggleMute,
-                    onToggleLoop = viewModel.videoPlaybackController::toggleLoop,
-                    isInPipMode = isInPipMode,
-                    onEnterPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) onEnterPip else null,
-                    onVideoSurfaceBoundsChanged = onFullScreenVideoBoundsChanged,
-                    positionStateFlow = viewModel.videoPositionState,
-                    hasMeasuredVideoAspectRatio = hasMeasuredVideoAspectRatio,
-                    playbackError = videoPlaybackError,
-                    audioTracks = videoAudioTracks,
-                    subtitleTracks = videoSubtitleTracks,
-                    subtitleCuesFlow = viewModel.videoSubtitleCues,
-                    resumedBanner = videoResumedBanner,
-                    onSelectAudioTrack = viewModel.videoPlaybackController::selectAudioTrack,
-                    onSelectSubtitleTrack = viewModel.videoPlaybackController::selectSubtitleTrack,
-                    onLoadExternalSubtitle = viewModel.videoPlaybackController::loadExternalSubtitle,
-                    onClearError = viewModel.videoPlaybackController::clearPlaybackError,
-                    onCloseFromError = {
-                        returnToFullPlayerAfterVideoExit = false
-                        viewModel.videoPlaybackController.stopAndDismiss()
-                        if (playbackState.currentSong != null) {
-                            openFullPlayer()
-                        }
-                    },
-                    onConsumeResumedBanner = viewModel.videoPlaybackController::consumeResumedBanner,
-                    autoRotateEnabled = settings.autoRotateVideo,
-                    orientationMode = settings.videoOrientationMode,
-                    seekStepSec = settings.videoSeekStepSec,
-                    doubleTapToSeekEnabled = settings.videoDoubleTapToSeek,
-                    longPress2xSpeedEnabled = settings.videoLongPress2xSpeed,
-                    doubleTapToPauseEnabled = settings.videoDoubleTapToPause,
-                    horizontalSwipeSeekEnabled = settings.videoHorizontalSwipeSeek,
-                    rightSwipeVolumeEnabled = settings.videoRightSwipeVolume,
-                    leftSwipeBrightnessEnabled = settings.videoLeftSwipeBrightness,
-                    sharedQueue = playbackState.queue,
-                    sharedQueueIndex = playbackState.currentIndex,
-                    onSelectSharedQueueIndex = viewModel::selectSharedQueueIndexFromFullVideo,
-                    onSelectVideoQueueIndex = viewModel.videoPlaybackController::skipToIndex,
-                    onEnableFloatingMiniPlayer = {
-                        isFloatingMiniPlayerManuallyEnabled = true
-                        viewModel.videoPlaybackController.setFullScreen(false)
-                    },
-                    onToggleFavorite = liveActiveVideo?.let { target ->
-                        { viewModel.toggleVideoFavorite(target) }
-                    },
-                    onOpenRateAndMood = liveActiveVideo?.let { target ->
-                        { rateMoodVideo = target }
-                    },
-                    onShowVideoInfo = liveActiveVideo?.let { target ->
-                        { infoVideo = target }
-                    },
-                    onCopyVideo = liveActiveVideo?.let { target ->
-                        {
-                            viewModel.refreshVideoFolders()
-                            folderTransferInitialMove = false
-                            folderTransferVideos = listOf(target)
-                        }
-                    },
-                    onMoveVideo = liveActiveVideo?.let { target ->
-                        {
-                            viewModel.refreshVideoFolders()
-                            folderTransferInitialMove = true
-                            folderTransferVideos = listOf(target)
-                        }
-                    },
-                    onShareVideo = liveActiveVideo?.let { target ->
-                        { viewModel.shareVideo(context, target) }
-                    },
-                    onDeleteVideo = liveActiveVideo?.let { target ->
-                        { viewModel.requestMoveVideosToTrash(listOf(target)) }
-                    },
-                    modifier = Modifier.zIndex(20f)
-                )
-            } else if (isInPipMode && videoState.currentVideo != null) {
-                // Entered System PiP from floating mini player: render pure video surface filling PiP window
-                SystemPipVideoSurface(
-                    isPlaying = videoState.isPlaying,
-                    videoAspectRatio = videoAspectRatio,
-                    onAttachSurface = viewModel.videoPlaybackController::attachSurfaceView,
-                    onDetachSurface = viewModel.videoPlaybackController::detachSurfaceView,
-                    modifier = Modifier.zIndex(20f)
-                )
-            }
-
             if (!isInPipMode) {
-            // Shared Bottom Sheets & Per-Tab Sort Pickers
-            when (activeSortSheet) {
-                ActiveSortSheet.SONGS -> {
-                    SortBottomSheet(
-                        currentField = settings.sortField,
-                        currentDirection = settings.sortDirection,
-                        onSelect = viewModel::setSort,
-                        onDismiss = { activeSortSheet = null }
-                    )
-                }
+            // Shared Dialogs & Sheets (sort pickers are anchored as MikaSortDropdownMenu in each screen header)
 
-                ActiveSortSheet.PLAYLISTS -> {
-                    TypedSortBottomSheet(
-                        title = "Sort Playlists",
-                        fields = PlaylistSortField.entries,
-                        currentField = settings.playlistSortField,
-                        currentDirection = settings.playlistSortDirection,
-                        labelProvider = { it.label },
-                        iconProvider = { field ->
-                            when (field) {
-                                PlaylistSortField.NAME -> MikaIcons.Playlist
-                                PlaylistSortField.TRACK_COUNT -> MikaIcons.MusicNote
-                                PlaylistSortField.CREATED_AT -> MikaIcons.Calendar
-                                PlaylistSortField.LAST_PLAYED -> MikaIcons.Clock
-                                PlaylistSortField.DURATION -> MikaIcons.Clock
-                                PlaylistSortField.AVG_DURATION -> MikaIcons.SliderHorizontal
-                            }
-                        },
-                        onSelect = viewModel::setPlaylistSort,
-                        onDismiss = { activeSortSheet = null }
-                    )
+            val liveActionTargets = remember(songActionState.targetSongs, rawSongs) {
+                songActionState.targetSongs.map { target ->
+                    rawSongs.firstOrNull { it.id == target.id } ?: target
                 }
-
-                ActiveSortSheet.FOLDERS -> {
-                    TypedSortBottomSheet(
-                        title = "Sort Folders",
-                        fields = FolderSortField.entries,
-                        currentField = settings.folderListSortField,
-                        currentDirection = settings.folderListSortDirection,
-                        labelProvider = { it.label },
-                        iconProvider = { field ->
-                            when (field) {
-                                FolderSortField.NAME -> MikaIcons.Folder
-                                FolderSortField.TRACK_COUNT -> MikaIcons.MusicNote
-                                FolderSortField.SUBFOLDER_COUNT -> MikaIcons.Category
-                                FolderSortField.SIZE -> MikaIcons.AudioSquare
-                                FolderSortField.DURATION -> MikaIcons.Clock
-                            }
-                        },
-                        onSelect = viewModel::setFolderListSort,
-                        onDismiss = { activeSortSheet = null }
-                    )
-                }
-
-                ActiveSortSheet.ALBUMS -> {
-                    TypedSortBottomSheet(
-                        title = "Sort Albums",
-                        fields = AlbumSortField.entries,
-                        currentField = settings.albumSortField,
-                        currentDirection = settings.albumSortDirection,
-                        labelProvider = { it.label },
-                        iconProvider = { field ->
-                            when (field) {
-                                AlbumSortField.NAME -> MikaIcons.Disc
-                                AlbumSortField.ARTIST -> MikaIcons.User
-                                AlbumSortField.TRACK_COUNT -> MikaIcons.MusicNote
-                                AlbumSortField.YEAR -> MikaIcons.Calendar
-                                AlbumSortField.DURATION -> MikaIcons.Clock
-                            }
-                        },
-                        onSelect = viewModel::setAlbumSort,
-                        onDismiss = { activeSortSheet = null }
-                    )
-                }
-
-                ActiveSortSheet.ARTISTS -> {
-                    TypedSortBottomSheet(
-                        title = "Sort Artists",
-                        fields = ArtistSortField.entries,
-                        currentField = settings.artistSortField,
-                        currentDirection = settings.artistSortDirection,
-                        labelProvider = { it.label },
-                        iconProvider = { field ->
-                            when (field) {
-                                ArtistSortField.NAME -> MikaIcons.User
-                                ArtistSortField.TRACK_COUNT -> MikaIcons.MusicNote
-                                ArtistSortField.ALBUM_COUNT -> MikaIcons.Disc
-                                ArtistSortField.MOST_PLAYED -> MikaIcons.StatusUp
-                                ArtistSortField.DURATION -> MikaIcons.Clock
-                            }
-                        },
-                        onSelect = viewModel::setArtistSort,
-                        onDismiss = { activeSortSheet = null }
-                    )
-                }
-
-                ActiveSortSheet.GENRES -> {
-                    TypedSortBottomSheet(
-                        title = "Sort Genres",
-                        fields = GenreSortField.entries,
-                        currentField = genreSortField,
-                        currentDirection = genreSortDirection,
-                        labelProvider = { it.label },
-                        iconProvider = { field ->
-                            when (field) {
-                                GenreSortField.NAME -> MikaIcons.Category
-                                GenreSortField.TRACK_COUNT -> MikaIcons.MusicNote
-                                GenreSortField.DURATION -> MikaIcons.Clock
-                                GenreSortField.MOST_PLAYED -> MikaIcons.StatusUp
-                                GenreSortField.AVERAGE_DURATION -> MikaIcons.SliderHorizontal
-                            }
-                        },
-                        onSelect = viewModel::setGenreSort,
-                        onDismiss = { activeSortSheet = null }
-                    )
-                }
-
-                null -> Unit
             }
+            val livePrimaryActionSong = liveActionTargets.firstOrNull()
 
-            actionSong?.let { song ->
-                val liveFavorite = song.id in favoriteSongIds ||
-                    rawSongs.firstOrNull { it.id == song.id }?.isFavorite == true
-                val resolvedSong = song.copy(isFavorite = liveFavorite)
-                SongActionsSheet(
-                    song = resolvedSong,
-                    onDismiss = { actionSong = null },
-                    onPlayNow = { viewModel.playSong(resolvedSong, allSongs) },
-                    onPlayNext = { viewModel.playNext(resolvedSong) },
-                    onAddToQueue = { viewModel.addToQueue(listOf(resolvedSong)) },
-                    onToggleFavorite = { viewModel.toggleFavorite(resolvedSong.id) },
-                    onAddToPlaylist = { playlistSongIdsToAdd = listOf(resolvedSong.id) },
-                    onEditTags = { tagEditorSongs = listOf(resolvedSong) },
-                    onShowInfo = { infoSong = resolvedSong },
-                    onShare = { viewModel.shareSong(context, resolvedSong) },
-                    onMoveToTrash = { viewModel.moveSongToTrash(resolvedSong) },
-                    onHideSong = { viewModel.hideSongs(listOf(resolvedSong.id)) },
-                    onRateAndMood = { rateMoodSong = resolvedSong },
-                    onRenameFile = { renameTargetSong = resolvedSong },
-                    onCopyToFolder = {
-                        viewModel.refreshDeviceFolders()
-                        folderTransferInitialMove = false
-                        folderTransferSongs = listOf(resolvedSong)
+            if (songActionState.isMainDialogOpen && liveActionTargets.isNotEmpty()) {
+                val primarySong = liveActionTargets.first()
+                val isPrimaryFavorite = primarySong.id in favoriteSongIds || primarySong.isFavorite
+                SongActionDialog(
+                    songs = liveActionTargets,
+                    isFavorite = isPrimaryFavorite,
+                    inDialogFeedback = songActionState.inDialogFeedback,
+                    onClearFeedback = { songActionViewModel.clearInDialogFeedback() },
+                    onDismiss = { songActionViewModel.dismissMainDialog() },
+                    onOpenSongInfo = {
+                        songActionViewModel.dismissMainDialog()
+                        infoSong = primarySong
                     },
-                    onMoveToFolder = {
-                        viewModel.refreshDeviceFolders()
-                        folderTransferInitialMove = true
-                        folderTransferSongs = listOf(resolvedSong)
+                    onGoToAlbum = {
+                        songActionViewModel.dismissMainDialog()
+                        showQueueSheet = false
+                        minimizeFullPlayer()
+                        val matchAlbum = albums.firstOrNull {
+                            it.id == primarySong.albumId || it.name.equals(primarySong.album, ignoreCase = true)
+                        }
+                        navController.navigate(MikaRoute.AlbumDetail(matchAlbum?.id ?: primarySong.albumId)) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onAddAlbumToQueue = {
+                        val addedCount = viewModel.addAlbumToQueueAfterCurrent(primarySong)
+                        songActionViewModel.showInDialogFeedback("$addedCount songs added to queue")
+                    },
+                    onGoToArtist = {
+                        songActionViewModel.dismissMainDialog()
+                        showQueueSheet = false
+                        minimizeFullPlayer()
+                        val matchArtist = artists.firstOrNull {
+                            it.id == primarySong.artistId || it.name.equals(primarySong.artist, ignoreCase = true)
+                        }
+                        navController.navigate(MikaRoute.ArtistDetail(matchArtist?.id ?: primarySong.artistId)) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onAddArtistToQueue = {
+                        val addedCount = viewModel.addArtistToQueueAfterCurrent(primarySong)
+                        songActionViewModel.showInDialogFeedback("$addedCount songs added to queue")
+                    },
+                    onGoToFolder = {
+                        songActionViewModel.dismissMainDialog()
+                        showQueueSheet = false
+                        minimizeFullPlayer()
+                        viewModel.navigateToFolder(primarySong.folderPath.ifBlank { null })
+                        navController.navigate(MikaRoute.Folders) {
+                            popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    },
+                    onAddFolderToQueue = {
+                        val addedCount = viewModel.addFolderToQueueAfterCurrent(primarySong)
+                        songActionViewModel.showInDialogFeedback("$addedCount songs added to queue")
+                    },
+                    onEditTags = {
+                        songActionViewModel.dismissMainDialog()
+                        tagEditorSongs = listOf(primarySong)
+                    },
+                    onOpenLyricsEditor = {
+                        songActionViewModel.openLyricsEditor { s -> viewModel.loadEditableLyricsText(s) }
+                    },
+                    onOpenAdvanced = {
+                        songActionViewModel.openAdvanced { s -> viewModel.getSongDominantColorArgb(s) }
+                    },
+                    onAddToPlaylist = {
+                        val ids = liveActionTargets.map { it.id }
+                        songActionViewModel.dismissMainDialog()
+                        if (liveActionTargets.size > 1) {
+                            viewModel.clearSelection()
+                        }
+                        playlistSongIdsToAdd = ids
+                    },
+                    onPlayNow = {
+                        viewModel.playSong(primarySong, allSongs)
+                    },
+                    onToggleFavorite = {
+                        viewModel.toggleFavorite(primarySong.id)
+                    },
+                    onSoftDelete = {
+                        viewModel.softMoveSongsToTrash(liveActionTargets)
+                        if (liveActionTargets.size > 1) {
+                            viewModel.clearSelection()
+                        }
+                    },
+                    onOpenMoodAndRating = {
+                        songActionViewModel.dismissMainDialog()
+                        rateMoodSong = primarySong
+                    },
+                    onPlayNext = {
+                        viewModel.playNextSongs(liveActionTargets)
+                        if (liveActionTargets.size > 1) {
+                            viewModel.clearSelection()
+                        }
+                    },
+                    onPlayLast = {
+                        viewModel.playLastSongs(liveActionTargets)
+                        if (liveActionTargets.size > 1) {
+                            viewModel.clearSelection()
+                        }
+                    },
+                    isLyricsViewEnabled = settings.fullPlayerConfig.showSimpleLyricsInVisualizer,
+                    onToggleLyricsView = {
+                        val updated = settings.fullPlayerConfig.copy(
+                            showSimpleLyricsInVisualizer = !settings.fullPlayerConfig.showSimpleLyricsInVisualizer
+                        )
+                        viewModel.saveFullPlayerConfig(updated)
+                        songActionViewModel.showInDialogFeedback(
+                            if (updated.showSimpleLyricsInVisualizer) "Lyrics View turned On" else "Lyrics View turned Off"
+                        )
+                    },
+                    onHideSongs = {
+                        viewModel.hideSongs(liveActionTargets.map { it.id })
+                        if (liveActionTargets.size > 1) {
+                            viewModel.clearSelection()
+                        }
+                    },
+                    onShareSongs = {
+                        viewModel.shareSongs(context, liveActionTargets)
+                        if (liveActionTargets.size > 1) {
+                            viewModel.clearSelection()
+                        }
                     }
                 )
+            }
+
+            if (songActionState.isAdvancedDialogOpen && livePrimaryActionSong != null) {
+                val advSong = livePrimaryActionSong
+                AdvancedDialog(
+                    song = advSong,
+                    dominantColorArgb = songActionState.dominantColorArgb,
+                    isReindexingArtwork = songActionState.isReindexingArtwork,
+                    isReindexingMetadata = songActionState.isReindexingMetadata,
+                    onDismiss = { songActionViewModel.dismissAdvanced() },
+                    onOpenClearDialog = { songActionViewModel.openClearDataDialog() },
+                    onOpenMoveDialog = {
+                        songActionViewModel.dismissAdvanced()
+                        viewModel.refreshDeviceFolders()
+                        folderTransferInitialMove = true
+                        folderTransferSongs = listOf(advSong)
+                    },
+                    onOpenRenameDialog = {
+                        songActionViewModel.openRenameDialog { s -> viewModel.getExistingFileNamesInFolder(s) }
+                    },
+                    onHideSong = { viewModel.hideSongs(listOf(advSong.id)) },
+                    onSoftDelete = { viewModel.softMoveSongsToTrash(listOf(advSong)) },
+                    onShare = { viewModel.shareSong(context, advSong) },
+                    onOpenSetAsDialog = { songActionViewModel.openSubDialog(SongActionSubDialog.SET_AS_SOUND) },
+                    onReindexArtwork = {
+                        songActionViewModel.setReindexingArtwork(true)
+                        viewModel.reindexSong(advSong, reindexArtwork = true, reindexMetadata = false) { updated ->
+                            songActionViewModel.syncUpdatedSong(updated)
+                            songActionViewModel.setReindexingArtwork(false)
+                        }
+                    },
+                    onReindexMetadata = {
+                        songActionViewModel.setReindexingMetadata(true)
+                        viewModel.reindexSong(advSong, reindexArtwork = false, reindexMetadata = true) { updated ->
+                            songActionViewModel.syncUpdatedSong(updated)
+                            songActionViewModel.setReindexingMetadata(false)
+                        }
+                    },
+                    onOpenColorPalette = {
+                        songActionViewModel.openColorPalette { s -> viewModel.extractSongPaletteSwatches(s) }
+                    }
+                )
+            }
+
+            if (livePrimaryActionSong != null) {
+                val subSong = livePrimaryActionSong
+                when (songActionState.activeSubDialog) {
+                    SongActionSubDialog.CLEAR_DATA -> {
+                        ClearSongDataDialog(
+                            song = subSong,
+                            clearArtworkCache = songActionState.clearArtworkCache,
+                            clearPlayHistory = songActionState.clearPlayHistory,
+                            clearListenCount = songActionState.clearListenCount,
+                            clearTagsCache = songActionState.clearTagsCache,
+                            onToggleArtworkCache = songActionViewModel::setClearArtworkCache,
+                            onTogglePlayHistory = songActionViewModel::setClearPlayHistory,
+                            onToggleListenCount = songActionViewModel::setClearListenCount,
+                            onToggleTagsCache = songActionViewModel::setClearTagsCache,
+                            onConfirmClear = {
+                                songActionViewModel.dismissSubDialog()
+                                viewModel.clearSongData(
+                                    song = subSong,
+                                    clearArtworkCache = songActionState.clearArtworkCache,
+                                    clearPlayHistory = songActionState.clearPlayHistory,
+                                    clearListenCount = songActionState.clearListenCount,
+                                    clearTagsCache = songActionState.clearTagsCache,
+                                    onUpdated = { songActionViewModel.syncUpdatedSong(it) }
+                                )
+                            },
+                            onDismiss = { songActionViewModel.dismissSubDialog() }
+                        )
+                    }
+
+                    SongActionSubDialog.SET_AS_SOUND -> {
+                        SetAsSoundDialog(
+                            song = subSong,
+                            onSelectType = { ringtoneType ->
+                                songActionViewModel.dismissSubDialog()
+                                viewModel.setAsRingtone(
+                                    song = subSong,
+                                    ringtoneType = ringtoneType,
+                                    onNeedWritePermission = openWriteSettingsForRingtone
+                                )
+                            },
+                            onDismiss = { songActionViewModel.dismissSubDialog() }
+                        )
+                    }
+
+                    SongActionSubDialog.COLOR_PALETTE -> {
+                        SongColorPaletteDialog(
+                            song = subSong,
+                            swatches = songActionState.paletteSwatches,
+                            isLoading = songActionState.isPaletteLoading,
+                            onSelectAccentArgb = { argb ->
+                                viewModel.setSongCustomAccentArgb(subSong, argb) { updated ->
+                                    songActionViewModel.syncUpdatedSong(updated)
+                                }
+                            },
+                            onDismiss = { songActionViewModel.dismissSubDialog() }
+                        )
+                    }
+
+                    SongActionSubDialog.RENAME_FILE -> {
+                        RenameTrackDialog(
+                            song = subSong,
+                            existingFileNamesInFolder = songActionState.existingFileNamesInFolder,
+                            onConfirmRename = { newBaseName ->
+                                viewModel.renameSongFile(subSong, newBaseName)
+                            },
+                            onDismiss = { songActionViewModel.dismissSubDialog() }
+                        )
+                    }
+
+                    SongActionSubDialog.LYRICS_EDITOR -> {
+                        val isPlayingTarget = playbackState.currentSong?.id == subSong.id
+                        val editorProgress by viewModel.playbackProgress.collectAsStateWithLifecycle()
+                        LyricsEditorDialog(
+                            song = subSong,
+                            initialText = songActionState.lyricsDraftText,
+                            isLoading = songActionState.isLyricsLoading,
+                            currentPositionMs = if (isPlayingTarget) editorProgress.positionMs else 0L,
+                            isPlaying = if (isPlayingTarget) playbackState.isPlaying else false,
+                            onTogglePlayPause = if (isPlayingTarget) viewModel.playbackController::togglePlayPause else null,
+                            onSeekTo = if (isPlayingTarget) { pos -> viewModel.playbackController.seekTo(pos) } else null,
+                            onSave = { rawLyrics ->
+                                viewModel.saveCustomLyricsForSong(subSong, rawLyrics)
+                            },
+                            onDismiss = { songActionViewModel.dismissSubDialog() }
+                        )
+                    }
+
+                    else -> Unit
+                }
             }
 
             infoSong?.let { song ->
@@ -3644,7 +5175,71 @@ fun MikaAppRoot(
                     onRenameFile = if (targets.size == 1) {
                         { renameTargetSong = targets.first() }
                     } else null,
+                    onSaveWithExtras = { title, artist, album, genre, year, trackNumber, artworkUri, clearArtwork, preserveDateModified, mood, rating ->
+                        viewModel.updateSongTagsAndArtwork(
+                            songIds = targets.map { it.id },
+                            title = title,
+                            artist = artist,
+                            album = album,
+                            genre = genre,
+                            year = year,
+                            trackNumber = trackNumber,
+                            artworkUri = artworkUri,
+                            clearArtwork = clearArtwork,
+                            preserveDateModified = preserveDateModified,
+                            mood = mood,
+                            rating = rating
+                        )
+                    },
                     onDismiss = { tagEditorSongs = null }
+                )
+            }
+
+            if (legacyCustomCoversCount > 0) {
+                AlertDialog(
+                    onDismissRequest = { viewModel.dismissLegacyCustomCoversPrompt() },
+                    title = { Text("Write legacy custom covers into song tags?") },
+                    text = {
+                        Text(
+                            "Found $legacyCustomCoversCount legacy custom cover file(s). " +
+                                "Mika Player now stores covers directly inside audio file tags. " +
+                                "Do you want to write them into supported song tags now?"
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { viewModel.migrateLegacyCustomCovers() }) {
+                            Text("Migrate")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { viewModel.dismissLegacyCustomCoversPrompt() }) {
+                            Text("Later")
+                        }
+                    }
+                )
+            }
+
+            if (legacyCustomCoversFailed.isNotEmpty()) {
+                AlertDialog(
+                    onDismissRequest = { viewModel.dismissLegacyCustomCoversFailed(deleteFiles = false) },
+                    title = { Text("Some legacy covers could not be migrated") },
+                    text = {
+                        Text(
+                            "${legacyCustomCoversFailed.size} legacy custom cover file(s) could not be written " +
+                                "into their audio files (unsupported format, missing file, or permission denied). " +
+                                "Would you like to keep them or delete them?"
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { viewModel.dismissLegacyCustomCoversFailed(deleteFiles = false) }) {
+                            Text("Keep Files")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { viewModel.dismissLegacyCustomCoversFailed(deleteFiles = true) }) {
+                            Text("Delete")
+                        }
+                    }
                 )
             }
 
@@ -3665,11 +5260,33 @@ fun MikaAppRoot(
                     songIdsToAdd = ids,
                     onSelectPlaylist = { plId -> viewModel.addSongsToPlaylist(plId, ids) },
                     onCreateNewPlaylist = { name -> viewModel.createPlaylist(name, ids) },
-                    onDismiss = { playlistSongIdsToAdd = null }
+                    onDismiss = { playlistSongIdsToAdd = null },
+                    existingNamesLowercase = allPlaylistNamesLowercase
+                )
+            }
+
+            if (showCreateSmartPlaylist || editingSmartPlaylist != null) {
+                SmartPlaylistBuilderDialog(
+                    initialPlaylist = editingSmartPlaylist,
+                    observeLiveCount = viewModel::observeSmartPlaylistLiveCount,
+                    onSave = { saved ->
+                        viewModel.saveSmartPlaylist(saved)
+                        showCreateSmartPlaylist = false
+                        editingSmartPlaylist = null
+                    },
+                    onDismiss = {
+                        showCreateSmartPlaylist = false
+                        editingSmartPlaylist = null
+                    },
+                    observePreview = viewModel::observeSmartPlaylistPreview,
+                    existingPlaylists = smartPlaylists.map { it.smartPlaylist },
+                    existingNamesLowercase = allPlaylistNamesLowercase,
+                    scopeOptions = smartScopeOptions
                 )
             }
 
             folderTransferSongs?.let { targets ->
+                val availableFolders by viewModel.availableDeviceFolders.collectAsStateWithLifecycle()
                 FolderTransferDialog(
                     songs = targets,
                     availableFolders = availableFolders,
@@ -3691,6 +5308,7 @@ fun MikaAppRoot(
             }
 
             folderTransferVideos?.let { targets ->
+                val availableVideoFolders by viewModel.availableVideoFolders.collectAsStateWithLifecycle()
                 VideoFolderTransferDialog(
                     videos = targets,
                     availableFolders = availableVideoFolders,
@@ -3799,7 +5417,12 @@ fun MikaAppRoot(
                     onToggleFavorite = viewModel::toggleFavorite,
                     onToggleShuffle = viewModel.playbackController::toggleShuffle,
                     onAddSongsToQueue = { songs -> viewModel.addToQueue(songs) },
-                    onOpenEqualizer = { showEqualizerSheet = true },
+                    onOpenEqualizer = {
+                        showQueueSheet = false
+                        if (!isOnSoundControlRoute) {
+                            navController.navigate(MikaRoute.SoundControl) { launchSingleTop = true }
+                        }
+                    },
                     queueSwipeEnabled = settings.queueSwipeEnabled,
                     queueSwipeLeftAction = settings.queueSwipeLeftAction,
                     queueSwipeRightAction = settings.queueSwipeRightAction,
@@ -3819,19 +5442,6 @@ fun MikaAppRoot(
                     onSaveArtwork = viewModel::saveArtworkToMikaFolder,
                     onInspectArtworkDetails = viewModel::inspectArtworkDetails,
                     onDismiss = { listArtworkViewerSong = null }
-                )
-            }
-
-            if (showEqualizerSheet) {
-                EqualizerSheet(
-                    state = equalizerState,
-                    onToggleEnabled = viewModel::setEqEnabled,
-                    onSelectPreset = viewModel::applyEqPreset,
-                    onBandChange = viewModel::updateEqBand,
-                    onBassBoostChange = viewModel::updateBassBoost,
-                    onVirtualizerChange = viewModel::updateVirtualizer,
-                    onReset = viewModel::resetEqualizer,
-                    onDismiss = { showEqualizerSheet = false }
                 )
             }
 
@@ -3955,6 +5565,238 @@ private fun SystemPipVideoSurface(
             },
             modifier = Modifier.size(width = wDp, height = hDp)
         )
+    }
+}
+
+@Composable
+private fun SystemPipAudioArtworkOverlay(
+    song: Song,
+    progressFlow: StateFlow<PlaybackProgressState>,
+    isPlaying: Boolean,
+    artworkColors: Pair<Color, Color>?,
+    modifier: Modifier = Modifier
+) {
+    val progressState by progressFlow.collectAsStateWithLifecycle()
+    val progress = if (progressState.durationMs > 0L) {
+        (progressState.positionMs.toFloat() / progressState.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val primary = artworkColors?.first ?: MaterialTheme.colorScheme.primary
+    val secondary = artworkColors?.second ?: MaterialTheme.colorScheme.tertiary
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        primary.copy(alpha = 0.85f),
+                        Color(0xFF10131C),
+                        secondary.copy(alpha = 0.72f)
+                    )
+                )
+            )
+            .testTag("pip_audio_artwork_overlay")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                TrackArtwork(
+                    song = song,
+                    isCurrentTrack = true,
+                    isPlaying = isPlaying,
+                    cornerRadius = 14.dp,
+                    bitmapSizePx = 360,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = song.title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = song.artist,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.76f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(5.dp))
+                LinearProgressIndicator(
+                    progress = { progress },
+                    color = Color.White,
+                    trackColor = Color.White.copy(alpha = 0.24f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemPipAudioLyricsOverlay(
+    song: Song,
+    lyrics: LyricsData?,
+    progressFlow: StateFlow<PlaybackProgressState>,
+    isPlaying: Boolean,
+    artworkColors: Pair<Color, Color>?,
+    modifier: Modifier = Modifier
+) {
+    val progressState by progressFlow.collectAsStateWithLifecycle()
+    val positionMs = progressState.positionMs
+    val progress = if (progressState.durationMs > 0L) {
+        (positionMs.toFloat() / progressState.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val primary = artworkColors?.first ?: MaterialTheme.colorScheme.primary
+    val secondary = artworkColors?.second ?: MaterialTheme.colorScheme.tertiary
+
+    val lines = lyrics?.lines.orEmpty()
+    val activeIdx = remember(lines, positionMs, lyrics?.isSynced) {
+        if (lines.isEmpty()) -1
+        else if (lyrics?.isSynced == true) {
+            lines.indexOfLast { it.timestampMs <= positionMs + 150L }.coerceAtLeast(0)
+        } else {
+            val fraction = progress.coerceIn(0f, 0.999f)
+            (fraction * lines.size).toInt().coerceIn(0, lines.lastIndex)
+        }
+    }
+    val currentLineText = lines.getOrNull(activeIdx)?.text?.takeIf { it.isNotBlank() }
+    val nextLineText = lines.getOrNull(activeIdx + 1)?.text?.takeIf { it.isNotBlank() }
+    val prevLineText = if (activeIdx > 0) lines.getOrNull(activeIdx - 1)?.text?.takeIf { it.isNotBlank() } else null
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        primary.copy(alpha = 0.9f),
+                        Color(0xFF0E121B),
+                        secondary.copy(alpha = 0.78f)
+                    )
+                )
+            )
+            .padding(10.dp)
+            .testTag("pip_audio_lyrics_overlay")
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                TrackArtwork(
+                    song = song,
+                    isCurrentTrack = true,
+                    isPlaying = isPlaying,
+                    cornerRadius = 8.dp,
+                    bitmapSizePx = 120,
+                    modifier = Modifier.size(30.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = song.title,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = song.artist,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (currentLineText != null) {
+                    if (prevLineText != null) {
+                        Text(
+                            text = prevLineText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.45f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Text(
+                        text = currentLineText,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            lineHeight = 18.sp
+                        ),
+                        color = Color.White,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                    if (nextLineText != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = nextLineText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.56f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "No lyrics for this track",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.65f),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { progress },
+                color = Color.White,
+                trackColor = Color.White.copy(alpha = 0.22f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(CircleShape)
+            )
+        }
     }
 }
 

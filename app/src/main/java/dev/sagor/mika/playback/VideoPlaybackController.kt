@@ -5,9 +5,11 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import android.util.Log
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -20,10 +22,16 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import dev.sagor.mika.data.repository.MusicRepository
 import dev.sagor.mika.model.ResumedVideoBanner
+import dev.sagor.mika.model.SoundControlSettings
 import dev.sagor.mika.model.VideoItem
 import dev.sagor.mika.model.VideoPlaybackUiState
 import dev.sagor.mika.model.VideoPositionState
@@ -41,16 +49,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import dev.sagor.mika.model.RepeatMode
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.pow
 
 class VideoPlaybackController(
     private val context: Context,
-    private val repository: MusicRepository? = null
+    private val repository: MusicRepository? = null,
+    private val audioEffectsController: AudioEffectsController? = null
 ) {
     private val videoExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         MikaLogManager.log("VideoPlayback", "Unhandled video coroutine error", throwable)
@@ -60,6 +71,8 @@ class VideoPlaybackController(
     private var attachedVideoOutput: View? = null
     private var positionTickerJob: Job? = null
     private var pendingPlayJob: Job? = null
+    @Volatile
+    private var playRequestToken: Long = 0L
 
     private val _state = MutableStateFlow(VideoPlaybackUiState())
     val state: StateFlow<VideoPlaybackUiState> = _state.asStateFlow()
@@ -96,6 +109,19 @@ class VideoPlaybackController(
     private var cachedAutoPlayNextVideo: Boolean = true
     @Volatile
     private var cachedAutoPlayOnNextPrevious: Boolean = true
+    @Volatile
+    private var cachedSoundControl: SoundControlSettings = SoundControlSettings()
+    @Volatile
+    private var cachedSpeed: Float = 1.0f
+    @Volatile
+    private var cachedPitch: Float = 1.0f
+    @Volatile
+    private var cachedSkipSilence: Boolean = false
+    @Volatile
+    private var isTemporarySpeedActive: Boolean = false
+    private val dspProcessor = MikaDspAudioProcessor()
+    private var currentVideoAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
+    private var speedPersistJob: Job? = null
     private val videoAudioAttributes: AudioAttributes by lazy {
         AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -138,7 +164,15 @@ class VideoPlaybackController(
                     .distinctUntilChanged()
                     .collect { autoPlayNext ->
                         cachedAutoPlayNextVideo = autoPlayNext
-                        exoPlayer?.pauseAtEndOfMediaItems = !autoPlayNext
+                        exoPlayer?.pauseAtEndOfMediaItems =
+                            (!autoPlayNext && _state.value.repeatMode == RepeatMode.OFF)
+                    }
+            }
+            scope.launch {
+                repo.repeatModeFlow
+                    .distinctUntilChanged()
+                    .collect { mode ->
+                        applyRepeatMode(mode, persist = false)
                     }
             }
             scope.launch {
@@ -147,6 +181,70 @@ class VideoPlaybackController(
                     .distinctUntilChanged()
                     .collect { cachedAutoPlayOnNextPrevious = it }
             }
+            scope.launch {
+                repo.settingsFlow
+                    .map { Triple(it.soundControl, it.playbackSpeed, it.skipSilence) }
+                    .distinctUntilChanged()
+                    .collect { (soundControl, playbackSpeed, skipSilence) ->
+                        applyUnifiedSoundAndSpeed(soundControl, playbackSpeed, skipSilence)
+                    }
+            }
+            scope.launch {
+                repo.equalizerFlow.collect { eqState ->
+                    audioEffectsController?.updateState(eqState)
+                }
+            }
+        }
+    }
+
+    private fun resolveEffectivePitch(soundControl: SoundControlSettings, speed: Float): Float {
+        return if (soundControl.linkPitchToSpeed) {
+            speed.coerceIn(0.5f, 2.0f)
+        } else {
+            2f.pow(soundControl.pitchSemitones / 12f).coerceIn(0.5f, 2.0f)
+        }
+    }
+
+    fun applyUnifiedSoundAndSpeed(
+        soundControl: SoundControlSettings,
+        speedOverride: Float? = null,
+        skipSilenceOverride: Boolean? = null
+    ) {
+        val safeSpeed = (speedOverride ?: cachedSpeed).coerceIn(0.25f, 2.5f)
+        val effectivePitch = resolveEffectivePitch(soundControl, safeSpeed)
+        cachedSoundControl = soundControl
+        cachedSpeed = safeSpeed
+        cachedPitch = effectivePitch
+        dspProcessor.updateSettings(soundControl)
+        audioEffectsController?.updateSoundControl(soundControl)
+
+        if (skipSilenceOverride != null) {
+            cachedSkipSilence = skipSilenceOverride
+            exoPlayer?.let { p ->
+                if (p.skipSilenceEnabled != skipSilenceOverride) {
+                    p.skipSilenceEnabled = skipSilenceOverride
+                }
+            }
+        }
+
+        val targetVolume = if (_state.value.isMuted) {
+            0f
+        } else {
+            (soundControl.playerVolumePct / 100f).coerceIn(0f, 1f)
+        }
+        exoPlayer?.let { player ->
+            if (player.volume != targetVolume) {
+                player.volume = targetVolume
+            }
+            if (!isTemporarySpeedActive) {
+                val targetParams = PlaybackParameters(safeSpeed, effectivePitch)
+                if (player.playbackParameters != targetParams) {
+                    player.playbackParameters = targetParams
+                }
+            }
+        }
+        if (!isTemporarySpeedActive && _state.value.playbackSpeed != safeSpeed) {
+            _state.value = _state.value.copy(playbackSpeed = safeSpeed)
         }
     }
 
@@ -231,16 +329,43 @@ class VideoPlaybackController(
         }
     }
 
+    @OptIn(UnstableApi::class)
     private fun ensurePlayer(): ExoPlayer {
         exoPlayer?.let { return it }
-        val renderersFactory = DefaultRenderersFactory(context)
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(dspProcessor))
+                    .build()
+            }
+        }
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 45_000, 600, 1_500)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         return ExoPlayer.Builder(context, renderersFactory)
+            .setLoadControl(loadControl)
             .setAudioAttributes(videoAudioAttributes, !cachedAllowSimultaneous)
             .setHandleAudioBecomingNoisy(true)
             .build().also { player ->
+                player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                player.skipSilenceEnabled = cachedSkipSilence
                 player.addListener(object : Player.Listener {
+                    override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                        currentVideoAudioSessionId = audioSessionId
+                        if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId != 0) {
+                            audioEffectsController?.attachToAudioSession(audioSessionId)
+                        }
+                    }
+
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         _state.value = _state.value.copy(isPlaying = isPlaying)
                         if (isPlaying) {
@@ -248,6 +373,9 @@ class VideoPlaybackController(
                             _playbackError.value = null
                             if (!cachedAllowSimultaneous) {
                                 onBeforeVideoPlay?.invoke()
+                            }
+                            if (currentVideoAudioSessionId != C.AUDIO_SESSION_ID_UNSET && currentVideoAudioSessionId != 0) {
+                                audioEffectsController?.attachToAudioSession(currentVideoAudioSessionId)
                             }
                             startTicker()
                         } else {
@@ -261,7 +389,7 @@ class VideoPlaybackController(
                         flushActiveVideoProgress(forceDb = true)
                         if (!cachedAutoPlayNextVideo &&
                             reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
-                            !_state.value.isLooping
+                            _state.value.repeatMode == RepeatMode.OFF
                         ) {
                             player.pause()
                         }
@@ -513,30 +641,64 @@ class VideoPlaybackController(
         return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
     }
 
+    fun attachedSurfaceCount(): Int = if (attachedVideoOutput != null) 1 else 0
+
+    fun logAttachedSurfaceCount(event: String) {
+        val out = attachedVideoOutput
+        val desc = out?.let { "${it.javaClass.simpleName}@${System.identityHashCode(it)}" } ?: "none"
+        val msg = "$event | attachedSurfaces=${attachedSurfaceCount()} | surface=$desc"
+        Log.d("VideoSurface", msg)
+        MikaLogManager.log("VideoSurface", msg)
+    }
+
+    private fun clearPreviousSurfaceLocked(player: ExoPlayer?) {
+        val prev = attachedVideoOutput ?: return
+        when (prev) {
+            is SurfaceView -> player?.clearVideoSurfaceView(prev)
+            is TextureView -> player?.clearVideoTextureView(prev)
+        }
+        player?.clearVideoSurface()
+        attachedVideoOutput = null
+    }
+
+    fun clearCurrentSurface(reason: String) {
+        if (attachedVideoOutput == null) return
+        clearPreviousSurfaceLocked(exoPlayer)
+        logAttachedSurfaceCount("clearCurrentSurface:$reason")
+    }
+
     fun attachSurfaceView(surfaceView: SurfaceView) {
         if (attachedVideoOutput === surfaceView) return
+        val player = exoPlayer
+        clearPreviousSurfaceLocked(player)
         attachedVideoOutput = surfaceView
-        exoPlayer?.setVideoSurfaceView(surfaceView)
+        player?.setVideoSurfaceView(surfaceView)
+        logAttachedSurfaceCount("attachSurfaceView")
     }
 
     fun detachSurfaceView(surfaceView: SurfaceView) {
-        if (attachedVideoOutput === surfaceView) {
-            exoPlayer?.clearVideoSurfaceView(surfaceView)
-            attachedVideoOutput = null
-        }
+        if (attachedVideoOutput !== surfaceView) return
+        exoPlayer?.clearVideoSurfaceView(surfaceView)
+        exoPlayer?.clearVideoSurface()
+        attachedVideoOutput = null
+        logAttachedSurfaceCount("detachSurfaceView")
     }
 
     fun attachTextureView(textureView: TextureView) {
         if (attachedVideoOutput === textureView) return
+        val player = exoPlayer
+        clearPreviousSurfaceLocked(player)
         attachedVideoOutput = textureView
-        exoPlayer?.setVideoTextureView(textureView)
+        player?.setVideoTextureView(textureView)
+        logAttachedSurfaceCount("attachTextureView")
     }
 
     fun detachTextureView(textureView: TextureView) {
-        if (attachedVideoOutput === textureView) {
-            exoPlayer?.clearVideoTextureView(textureView)
-            attachedVideoOutput = null
-        }
+        if (attachedVideoOutput !== textureView) return
+        exoPlayer?.clearVideoTextureView(textureView)
+        exoPlayer?.clearVideoSurface()
+        attachedVideoOutput = null
+        logAttachedSurfaceCount("detachTextureView")
     }
 
     fun setUiVisibilityState(visible: Boolean, inPipMode: Boolean) {
@@ -564,6 +726,7 @@ class VideoPlaybackController(
         autoPlay: Boolean = true
     ) {
         pendingPlayJob?.cancel()
+        val requestToken = ++playRequestToken
         flushActiveVideoProgress(forceDb = true)
         _playbackError.value = null
         _resumedBanner.value = null
@@ -592,6 +755,7 @@ class VideoPlaybackController(
             val savedRaw = withContext(Dispatchers.IO) {
                 repo.getVideoPlaybackPosition(video.contentUri)
             }
+            if (requestToken != playRequestToken) return@launch
             val effectiveStart = resolveEffectiveVideoResumePosition(
                 savedPosMs = savedRaw,
                 durationMs = video.durationMs,
@@ -621,7 +785,11 @@ class VideoPlaybackController(
         autoPlay: Boolean
     ) {
         val player = ensurePlayer()
-        val mediaItems = list.map { MediaItem.fromUri(Uri.parse(it.contentUri)) }
+        val existingQueueUris = _state.value.queue.map { it.contentUri }
+        val newQueueUris = list.map { it.contentUri }
+        val canReuseQueue = existingQueueUris == newQueueUris &&
+            player.mediaItemCount == list.size &&
+            player.playbackState != Player.STATE_IDLE
         val safeStartPos = startPosMs.coerceAtLeast(0L)
 
         _hasMeasuredVideoAspectRatio.value = false
@@ -644,7 +812,7 @@ class VideoPlaybackController(
             isFullScreenOpen = openFullScreen,
             isControlsLocked = false,
             isIsolatedQueue = isolated,
-            isPlaying = if (autoPlay) _state.value.isPlaying else false
+            isPlaying = autoPlay
         )
         if (showResumeBanner && safeStartPos > RESUME_MIN_POS_MS) {
             _resumedBanner.value = ResumedVideoBanner(
@@ -654,12 +822,20 @@ class VideoPlaybackController(
             )
         }
 
-        player.setMediaItems(mediaItems, startIndex, safeStartPos)
-        player.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
-        player.volume = if (_state.value.isMuted) 0f else 1f
-        player.repeatMode = if (_state.value.isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        player.pauseAtEndOfMediaItems = !cachedAutoPlayNextVideo
-        player.prepare()
+        val activeSpeed = if (isTemporarySpeedActive) _state.value.playbackSpeed else cachedSpeed
+        val activePitch = resolveEffectivePitch(cachedSoundControl, activeSpeed)
+        player.playbackParameters = PlaybackParameters(activeSpeed, activePitch)
+        player.skipSilenceEnabled = cachedSkipSilence
+        player.volume = if (_state.value.isMuted) 0f else (cachedSoundControl.playerVolumePct / 100f).coerceIn(0f, 1f)
+        player.repeatMode = _state.value.repeatMode.toMedia3Repeat()
+        player.pauseAtEndOfMediaItems = (!cachedAutoPlayNextVideo && _state.value.repeatMode == RepeatMode.OFF)
+        if (canReuseQueue) {
+            player.seekTo(startIndex, safeStartPos)
+        } else {
+            val mediaItems = list.map { MediaItem.fromUri(Uri.parse(it.contentUri)) }
+            player.setMediaItems(mediaItems, startIndex, safeStartPos)
+            player.prepare()
+        }
         if (autoPlay) {
             onBeforeVideoPlay?.invoke()
             player.play()
@@ -721,38 +897,60 @@ class VideoPlaybackController(
 
     fun skipNext() {
         val player = exoPlayer ?: return
-        if (player.hasNextMediaItem()) {
-            val shouldAutoPlay = cachedAutoPlayOnNextPrevious
-            flushActiveVideoProgress(forceDb = true)
-            _playbackError.value = null
-            consecutiveErrorCount = 0
-            player.seekToNextMediaItem()
-            if (player.playbackState == Player.STATE_IDLE) {
-                player.prepare()
-            }
-            if (shouldAutoPlay) {
-                onBeforeVideoPlay?.invoke()
-                player.play()
-            } else {
-                player.pause()
-            }
+        val list = _state.value.queue
+        if (list.isEmpty()) return
+        val curIdx = player.currentMediaItemIndex.takeIf { it in list.indices }
+            ?: _state.value.currentIndex.coerceIn(0, list.lastIndex)
+        val nextIdx = when {
+            curIdx + 1 in list.indices -> curIdx + 1
+            list.size > 1 && _state.value.repeatMode == RepeatMode.ALL -> 0
+            else -> return
+        }
+        playRequestToken++
+        val shouldAutoPlay = cachedAutoPlayOnNextPrevious
+        flushActiveVideoProgress(forceDb = true)
+        _playbackError.value = null
+        consecutiveErrorCount = 0
+        player.seekToDefaultPosition(nextIdx)
+        if (player.playbackState == Player.STATE_IDLE) {
+            player.prepare()
+        }
+        if (shouldAutoPlay) {
+            onBeforeVideoPlay?.invoke()
+            player.play()
+        } else {
+            player.pause()
         }
     }
 
     fun skipPrevious() {
         val player = exoPlayer ?: return
+        val list = _state.value.queue
         val shouldAutoPlay = cachedAutoPlayOnNextPrevious
-        if (player.currentPosition > 3000L || !player.hasPreviousMediaItem()) {
+        val curIdx = if (list.isNotEmpty()) {
+            player.currentMediaItemIndex.takeIf { it in list.indices }
+                ?: _state.value.currentIndex.coerceIn(0, list.lastIndex)
+        } else {
+            -1
+        }
+        val prevIdx = when {
+            player.currentPosition > 3000L || list.isEmpty() -> null
+            curIdx - 1 in list.indices -> curIdx - 1
+            list.size > 1 && _state.value.repeatMode == RepeatMode.ALL -> list.lastIndex
+            else -> null
+        }
+        if (prevIdx == null) {
             seekTo(0L)
             if (shouldAutoPlay && !player.isPlaying) {
                 onBeforeVideoPlay?.invoke()
                 player.play()
             }
         } else {
+            playRequestToken++
             flushActiveVideoProgress(forceDb = true)
             _playbackError.value = null
             consecutiveErrorCount = 0
-            player.seekToPreviousMediaItem()
+            player.seekToDefaultPosition(prevIdx)
             if (player.playbackState == Player.STATE_IDLE) {
                 player.prepare()
             }
@@ -765,28 +963,89 @@ class VideoPlaybackController(
         }
     }
 
-    fun setPlaybackSpeed(speed: Float) {
+    fun setPlaybackSpeed(speed: Float, isTemporary: Boolean = false) {
         val safe = speed.coerceIn(0.25f, 2.5f)
-        exoPlayer?.playbackParameters = PlaybackParameters(safe)
-        _state.value = _state.value.copy(playbackSpeed = safe)
+        val effectivePitch = resolveEffectivePitch(cachedSoundControl, safe)
+        if (isTemporary) {
+            isTemporarySpeedActive = true
+            exoPlayer?.playbackParameters = PlaybackParameters(safe, effectivePitch)
+            _state.value = _state.value.copy(playbackSpeed = safe)
+        } else {
+            isTemporarySpeedActive = false
+            cachedSpeed = safe
+            cachedPitch = effectivePitch
+            exoPlayer?.playbackParameters = PlaybackParameters(safe, effectivePitch)
+            _state.value = _state.value.copy(playbackSpeed = safe)
+            speedPersistJob?.cancel()
+            repository?.let { repo ->
+                speedPersistJob = scope.launch(Dispatchers.IO) {
+                    repo.settingsDataStore.updatePlaybackSpeedAndPitch(safe, effectivePitch)
+                }
+            }
+        }
+    }
+
+    fun releaseTemporarySpeed() {
+        if (!isTemporarySpeedActive) return
+        isTemporarySpeedActive = false
+        val restoreSpeed = cachedSpeed.coerceIn(0.25f, 2.5f)
+        val restorePitch = resolveEffectivePitch(cachedSoundControl, restoreSpeed)
+        exoPlayer?.playbackParameters = PlaybackParameters(restoreSpeed, restorePitch)
+        _state.value = _state.value.copy(playbackSpeed = restoreSpeed)
     }
 
     fun toggleMute() {
         val next = !_state.value.isMuted
-        exoPlayer?.volume = if (next) 0f else 1f
+        val activeVol = (cachedSoundControl.playerVolumePct / 100f).coerceIn(0f, 1f)
+        exoPlayer?.volume = if (next) 0f else activeVol
         _state.value = _state.value.copy(isMuted = next)
     }
 
-    fun toggleLoop() {
-        val next = !_state.value.isLooping
-        exoPlayer?.repeatMode = if (next) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        _state.value = _state.value.copy(isLooping = next)
+    private fun RepeatMode.toMedia3Repeat(): Int = when (this) {
+        RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+        RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+        RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+    }
+
+    private fun applyRepeatMode(mode: RepeatMode, persist: Boolean) {
+        val prev = _state.value.repeatMode
+        exoPlayer?.let { player ->
+            val targetRepeat = mode.toMedia3Repeat()
+            if (player.repeatMode != targetRepeat) {
+                player.repeatMode = targetRepeat
+            }
+            player.pauseAtEndOfMediaItems = (!cachedAutoPlayNextVideo && mode == RepeatMode.OFF)
+        }
+        if (prev != mode) {
+            _state.value = _state.value.copy(repeatMode = mode)
+        }
+        if (persist && prev != mode) {
+            repository?.let { repo ->
+                scope.launch(Dispatchers.IO + NonCancellable) {
+                    repo.updateRepeatMode(mode)
+                }
+            }
+        }
+    }
+
+    fun cycleRepeatMode() {
+        val next = when (_state.value.repeatMode) {
+            RepeatMode.OFF -> RepeatMode.ALL
+            RepeatMode.ALL -> RepeatMode.ONE
+            RepeatMode.ONE -> RepeatMode.OFF
+        }
+        applyRepeatMode(next, persist = true)
+    }
+
+    fun setRepeatMode(mode: RepeatMode) {
+        applyRepeatMode(mode, persist = true)
     }
 
     fun skipToIndex(index: Int) {
         val player = exoPlayer ?: return
         val list = _state.value.queue
         if (index in list.indices) {
+            playRequestToken++
             flushActiveVideoProgress(forceDb = true)
             onBeforeVideoPlay?.invoke()
             _playbackError.value = null
@@ -853,11 +1112,13 @@ class VideoPlaybackController(
 
     fun stopAndDismiss() {
         pendingPlayJob?.cancel()
+        playRequestToken++
         stopTicker()
         exoPlayer?.let { syncProgress(it) }
         flushActiveVideoProgress(forceDb = true)
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
+        clearCurrentSurface("stopAndDismiss")
         activeTrackedUri = null
         activeTrackedDurationMs = 0L
         activeTrackedPosMs = 0L
@@ -873,11 +1134,15 @@ class VideoPlaybackController(
 
     fun release() {
         pendingPlayJob?.cancel()
+        speedPersistJob?.cancel()
         stopTicker()
         flushActiveVideoProgress(forceDb = true)
+        audioEffectsController?.releaseEffectsForSession(currentVideoAudioSessionId)
+        currentVideoAudioSessionId = C.AUDIO_SESSION_ID_UNSET
+        clearPreviousSurfaceLocked(exoPlayer)
         exoPlayer?.release()
         exoPlayer = null
-        attachedVideoOutput = null
+        logAttachedSurfaceCount("release")
     }
 
     private fun startTicker() {
@@ -889,7 +1154,7 @@ class VideoPlaybackController(
                 if (player == null || !isUiVisible) break
                 syncProgress(player)
                 maybeThrottledDbPersist()
-                delay(if (isInSystemPip) 500L else 200L)
+                delay(if (isInSystemPip) 500L else 50L)
             }
         }
     }

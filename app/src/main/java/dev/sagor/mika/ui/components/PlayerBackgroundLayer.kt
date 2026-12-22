@@ -38,7 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import dev.sagor.mika.ui.components.MikaSwitch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -64,6 +64,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -76,6 +77,8 @@ import dev.sagor.mika.model.BackgroundEffect
 import dev.sagor.mika.model.PlayerBackgroundMode
 import dev.sagor.mika.model.Song
 import dev.sagor.mika.ui.icons.MikaIcons
+import dev.sagor.mika.ui.screens.settings.components.SettingsDropdownOption
+import dev.sagor.mika.ui.screens.settings.components.SettingsDropdownRow
 import dev.sagor.mika.ui.theme.mikaScaledIcon
 import dev.sagor.mika.ui.theme.rememberIsAppForeground
 import java.util.Calendar
@@ -159,7 +162,11 @@ fun PlayerBackgroundLayer(
         remember { mutableFloatStateOf(0.2f) }
     }
 
-    val blurDp = settings.playerBackgroundBlurDp.coerceIn(0, 28)
+    val blurDp = if (settings.enableBlurEffect) {
+        settings.playerBackgroundBlurDp.coerceAtLeast(16).coerceIn(0, 28)
+    } else {
+        settings.playerBackgroundBlurDp.coerceIn(0, 28)
+    }
     val dimAlpha = settings.playerBackgroundDimAlpha.coerceIn(0.15f, 0.75f)
     val intensity = settings.playerBackgroundIntensity.coerceIn(0.4f, 1.6f)
 
@@ -199,6 +206,7 @@ fun PlayerBackgroundLayer(
                 )
             }
             PlayerBackgroundMode.CUSTOM -> {
+                val context = LocalContext.current
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -206,7 +214,16 @@ fun PlayerBackgroundLayer(
                 )
                 val parsedCustomUri = remember(settings.playerBackgroundCustomUri) {
                     settings.playerBackgroundCustomUri.takeIf { it.isNotBlank() }?.let { raw ->
-                        runCatching { Uri.parse(raw) }.getOrNull()
+                        runCatching {
+                            val parsed = Uri.parse(raw)
+                            val path = parsed.path
+                            if (parsed.scheme == "file" && path != null && path.contains("/files/player_bg_custom_")) {
+                                val fileName = path.substringAfterLast('/')
+                                Uri.fromFile(java.io.File(dev.sagor.mika.cache.CacheStorage.backgroundsDir(context), fileName))
+                            } else {
+                                parsed
+                            }
+                        }.getOrNull()
                     }
                 }
                 if (parsedCustomUri != null) {
@@ -231,23 +248,30 @@ fun PlayerBackgroundLayer(
                 )
             }
             PlayerBackgroundMode.MESH_GRADIENT -> {
+                val cMid = remember(c1, c2) { androidx.compose.ui.graphics.lerp(c1, c2, 0.5f) }
                 val meshColors1 = remember(c1, intensity) {
+                    val peak = (0.50f * intensity).coerceIn(0.14f, 0.88f)
                     listOf(
-                        c1.copy(alpha = (0.44f * intensity).coerceIn(0.12f, 0.85f)),
-                        c1.copy(alpha = (0.14f * intensity).coerceIn(0.04f, 0.42f)),
+                        c1.copy(alpha = peak),
+                        c1.copy(alpha = peak * 0.52f),
+                        c1.copy(alpha = peak * 0.18f),
                         Color.Transparent
                     )
                 }
                 val meshColors2 = remember(c2, intensity) {
+                    val peak = (0.46f * intensity).coerceIn(0.12f, 0.84f)
                     listOf(
-                        c2.copy(alpha = (0.40f * intensity).coerceIn(0.10f, 0.82f)),
-                        c2.copy(alpha = (0.12f * intensity).coerceIn(0.03f, 0.36f)),
+                        c2.copy(alpha = peak),
+                        c2.copy(alpha = peak * 0.48f),
+                        c2.copy(alpha = peak * 0.15f),
                         Color.Transparent
                     )
                 }
-                val meshColors3 = remember(c1, intensity) {
+                val meshColors3 = remember(cMid, intensity) {
+                    val peak = (0.30f * intensity).coerceIn(0.08f, 0.62f)
                     listOf(
-                        c1.copy(alpha = (0.24f * intensity).coerceIn(0.06f, 0.56f)),
+                        cMid.copy(alpha = peak),
+                        cMid.copy(alpha = peak * 0.36f),
                         Color.Transparent
                     )
                 }
@@ -272,31 +296,31 @@ fun PlayerBackgroundLayer(
                         brush = Brush.radialGradient(
                             colors = meshColors1,
                             center = Offset(cx1, cy1),
-                            radius = size.width * 0.90f
+                            radius = size.width * 0.96f
                         ),
-                        radius = size.width * 0.90f,
+                        radius = size.width * 0.96f,
                         center = Offset(cx1, cy1)
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = meshColors2,
                             center = Offset(cx2, cy2),
-                            radius = size.width * 0.92f
+                            radius = size.width * 0.98f
                         ),
-                        radius = size.width * 0.92f,
+                        radius = size.width * 0.98f,
                         center = Offset(cx2, cy2)
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = meshColors3,
                             center = Offset(cx3, cy3),
-                            radius = size.width * 0.78f
+                            radius = size.width * 0.84f
                         ),
-                        radius = size.width * 0.78f,
+                        radius = size.width * 0.84f,
                         center = Offset(cx3, cy3)
                     )
                 }
-                val meshDim = (dimAlpha - 0.25f).coerceIn(0f, 0.50f)
+                val meshDim = (dimAlpha - 0.28f).coerceIn(0f, 0.46f)
                 if (meshDim > 0.01f) {
                     Box(
                         modifier = Modifier
@@ -306,22 +330,23 @@ fun PlayerBackgroundLayer(
                 }
             }
             PlayerBackgroundMode.AMBIENT_LIGHTS -> {
+                val cMid = remember(c1, c2) { androidx.compose.ui.graphics.lerp(c1, c2, 0.45f) }
                 val ambColor1 = remember(c1, intensity) {
-                    val base = c1.copy(alpha = (0.48f * intensity).coerceIn(0.12f, 0.85f))
-                    listOf(base, base.copy(alpha = base.alpha * 0.35f), Color.Transparent)
+                    val base = c1.copy(alpha = (0.52f * intensity).coerceIn(0.14f, 0.88f))
+                    listOf(base, base.copy(alpha = base.alpha * 0.50f), base.copy(alpha = base.alpha * 0.16f), Color.Transparent)
                 }
                 val ambColor2 = remember(c2, intensity) {
-                    val base = c2.copy(alpha = (0.42f * intensity).coerceIn(0.10f, 0.80f))
-                    listOf(base, base.copy(alpha = base.alpha * 0.35f), Color.Transparent)
+                    val base = c2.copy(alpha = (0.46f * intensity).coerceIn(0.12f, 0.84f))
+                    listOf(base, base.copy(alpha = base.alpha * 0.48f), base.copy(alpha = base.alpha * 0.14f), Color.Transparent)
                 }
-                val ambColor3 = remember(c1, intensity) {
-                    val base = c1.copy(alpha = (0.30f * intensity).coerceIn(0.08f, 0.65f))
-                    listOf(base, base.copy(alpha = base.alpha * 0.35f), Color.Transparent)
+                val ambColor3 = remember(cMid, intensity) {
+                    val base = cMid.copy(alpha = (0.34f * intensity).coerceIn(0.08f, 0.68f))
+                    listOf(base, base.copy(alpha = base.alpha * 0.42f), Color.Transparent)
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
+                        .background(baseBackgroundBrush)
                 )
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val animPhase = animPhaseState.value
@@ -652,8 +677,6 @@ fun PlayerBackgroundDialog(
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.secondary
-    val modes = PlayerBackgroundMode.entries
-    val modeRows = remember(modes) { modes.chunked(3) }
     val showFineTuning = settings.playerBackgroundMode != PlayerBackgroundMode.NONE
     val showBlurControl = settings.playerBackgroundMode == PlayerBackgroundMode.ARTWORK ||
         settings.playerBackgroundMode == PlayerBackgroundMode.CUSTOM
@@ -800,79 +823,37 @@ fun PlayerBackgroundDialog(
                     }
                 }
 
-                // Compact 3x2 Grid of Background Modes
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    modeRows.forEach { rowModes ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            rowModes.forEach { mode ->
-                                val selected = settings.playerBackgroundMode == mode
-                                val modeIcon = when (mode) {
-                                    PlayerBackgroundMode.NONE -> MikaIcons.Close
-                                    PlayerBackgroundMode.ARTWORK -> MikaIcons.MusicNote
-                                    PlayerBackgroundMode.CUSTOM -> MikaIcons.Palette
-                                    PlayerBackgroundMode.MESH_GRADIENT -> MikaIcons.Disc
-                                    PlayerBackgroundMode.AMBIENT_LIGHTS -> MikaIcons.Sun
-                                    PlayerBackgroundMode.BOKEH -> MikaIcons.Star
-                                }
-                                Surface(
-                                    onClick = {
-                                        onSelectMode(mode)
-                                        if (mode == PlayerBackgroundMode.CUSTOM && settings.playerBackgroundCustomUri.isBlank()) {
-                                            onPickCustomImage()
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) {
-                                        accent.copy(alpha = 0.18f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f)
-                                    },
-                                    border = BorderStroke(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) accent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("player_bg_mode_${mode.name.lowercase()}")
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = modeIcon,
-                                            contentDescription = mode.label,
-                                            tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(mikaScaledIcon(16.dp))
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            text = mode.label,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
-                                            ),
-                                            color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                            if (rowModes.size < 3) {
-                                repeat(3 - rowModes.size) {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
+                // Background Style Picker (6 modes)
+                SettingsDropdownRow(
+                    title = "Background Style",
+                    selectedValue = settings.playerBackgroundMode,
+                    options = PlayerBackgroundMode.entries.map { mode ->
+                        val modeIcon = when (mode) {
+                            PlayerBackgroundMode.NONE -> MikaIcons.Close
+                            PlayerBackgroundMode.ARTWORK -> MikaIcons.MusicNote
+                            PlayerBackgroundMode.CUSTOM -> MikaIcons.Palette
+                            PlayerBackgroundMode.MESH_GRADIENT -> MikaIcons.Disc
+                            PlayerBackgroundMode.AMBIENT_LIGHTS -> MikaIcons.Sun
+                            PlayerBackgroundMode.BOKEH -> MikaIcons.Star
                         }
-                    }
-                }
+                        SettingsDropdownOption(
+                            value = mode,
+                            label = mode.label,
+                            icon = modeIcon,
+                            testTag = "player_bg_mode_${mode.name.lowercase()}"
+                        )
+                    },
+                    onSelect = { mode ->
+                        onSelectMode(mode)
+                        if (mode == PlayerBackgroundMode.CUSTOM && settings.playerBackgroundCustomUri.isBlank()) {
+                            onPickCustomImage()
+                        }
+                    },
+                    leadingIcon = MikaIcons.Palette,
+                    rowTestTag = "player_bg_mode_dropdown",
+                    popupTestTag = "player_bg_mode_popup",
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                )
 
                 AnimatedVisibility(visible = showFineTuning) {
                     Column(
@@ -1047,6 +1028,6 @@ private fun DialogSwitchRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        MikaSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

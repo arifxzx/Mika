@@ -2,6 +2,7 @@ package dev.sagor.mika.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -24,11 +26,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,7 +39,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,18 +49,33 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.sagor.mika.ui.theme.LocalMikaColors
+import dev.sagor.mika.ui.theme.LocalMikaMiniPlayerBottomInset
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import dev.sagor.mika.model.Song
 import dev.sagor.mika.model.TrackSwipeAction
 import dev.sagor.mika.model.VideoItem
+import dev.sagor.mika.ui.components.MikaDropdownMenu
+import dev.sagor.mika.ui.components.MikaDropdownMenuItem
 import dev.sagor.mika.ui.components.MikaSelectionTopBar
 import dev.sagor.mika.ui.components.MikaTooltipIconButton
 import dev.sagor.mika.ui.components.PlaylistCollageArtwork
@@ -66,6 +85,13 @@ import dev.sagor.mika.ui.icons.MikaIcons
 import dev.sagor.mika.ui.theme.mikaScaledIcon
 import dev.sagor.mika.ui.viewmodel.SearchResultsState
 import dev.sagor.mika.util.Formatters
+import dev.sagor.mika.youtube.ui.screens.YouTubeSearchTabContent
+import dev.sagor.mika.youtube.viewmodel.YouTubeSearchViewModel
+
+private enum class SearchSourceTab(val label: String) {
+    LOCAL("Local"),
+    YOUTUBE("YouTube")
+}
 
 private enum class SearchScopeFilter(val label: String) {
     ALL("All"),
@@ -79,7 +105,7 @@ private enum class SearchScopeFilter(val label: String) {
     VIDEOS("Videos")
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(
     query: String,
@@ -98,6 +124,7 @@ fun SearchScreen(
     onOpenAlbum: (Long) -> Unit,
     onOpenArtist: (Long) -> Unit,
     onOpenPlaylist: (Long) -> Unit,
+    onOpenSmartPlaylist: (String) -> Unit = {},
     onOpenFolder: (String) -> Unit,
     onOpenGenre: (String) -> Unit = {},
     onPlayVideo: (VideoItem) -> Unit = {},
@@ -127,9 +154,34 @@ fun SearchScreen(
     onBulkHide: () -> Unit = {},
     onBulkMoveToTrash: () -> Unit = {},
     onShuffleSongs: ((List<Song>) -> Unit)? = null,
-    onAddAllToQueue: ((List<Song>) -> Unit)? = null
+    onAddAllToQueue: ((List<Song>) -> Unit)? = null,
+    initialSearchTab: String? = null,
+    youTubeViewModel: YouTubeSearchViewModel? = null,
+    onOpenYouTubeWatch: (String) -> Unit = {},
+    onOpenYouTubeChannel: (String) -> Unit = {},
+    onOpenYouTubePlaylist: (String) -> Unit = {},
+    onBrowseSongs: () -> Unit = {},
+    onBrowseAlbums: () -> Unit = {},
+    onBrowseArtists: () -> Unit = {},
+    onBrowseGenres: () -> Unit = {},
+    onBrowseFolders: () -> Unit = {},
+    onBrowsePlaylists: () -> Unit = {},
+    onBrowseComposers: () -> Unit = {},
+    onBrowseYears: () -> Unit = {}
 ) {
-    val isSelectionMode = selectedSongIds.isNotEmpty()
+    var selectedSourceTab by rememberSaveable(initialSearchTab) {
+        mutableStateOf(
+            if (initialSearchTab.equals("YOUTUBE", ignoreCase = true)) {
+                SearchSourceTab.YOUTUBE
+            } else {
+                SearchSourceTab.LOCAL
+            }
+        )
+    }
+    val ytQueryState = youTubeViewModel?.query?.collectAsStateWithLifecycle()
+    val ytQuery = ytQueryState?.value.orEmpty()
+
+    val isSelectionMode = selectedSongIds.isNotEmpty() && selectedSourceTab == SearchSourceTab.LOCAL
     BackHandler(enabled = isSelectionMode) { onClearSelection() }
 
     var confirmClearHistory by remember { mutableStateOf(false) }
@@ -149,7 +201,7 @@ fun SearchScreen(
             SearchScopeFilter.ALBUM_ARTISTS -> results.albumArtists.size
             SearchScopeFilter.ALBUMS -> results.albums.size
             SearchScopeFilter.GENRES -> results.genres.size
-            SearchScopeFilter.PLAYLISTS -> results.playlists.size
+            SearchScopeFilter.PLAYLISTS -> results.playlists.size + results.smartPlaylists.size
             SearchScopeFilter.FOLDERS -> results.folders.size
             SearchScopeFilter.VIDEOS -> results.videos.size
         }
@@ -215,21 +267,57 @@ fun SearchScreen(
                             Icon(MikaIcons.ArrowLeft, contentDescription = "Back", modifier = Modifier.size(mikaScaledIcon(24.dp)))
                         }
 
+                        val searchFocusRequester = remember { FocusRequester() }
+                        val keyboardController = LocalSoftwareKeyboardController.current
+                        LaunchedEffect(Unit) {
+                            runCatching { searchFocusRequester.requestFocus() }
+                            keyboardController?.show()
+                        }
+                        val activeQueryText = if (selectedSourceTab == SearchSourceTab.YOUTUBE) ytQuery else query
                         OutlinedTextField(
-                            value = query,
-                            onValueChange = onQueryChange,
-                            placeholder = { Text("Search Anything", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            value = activeQueryText,
+                            onValueChange = { text ->
+                                if (selectedSourceTab == SearchSourceTab.YOUTUBE) {
+                                    youTubeViewModel?.onQueryChanged(text)
+                                } else {
+                                    onQueryChange(text)
+                                }
+                            },
+                            placeholder = {
+                                Text(
+                                    text = if (selectedSourceTab == SearchSourceTab.YOUTUBE) "Search YouTube" else "Search Anything",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             singleLine = true,
                             leadingIcon = { Icon(MikaIcons.Search, contentDescription = null, modifier = Modifier.size(22.dp)) },
                             trailingIcon = {
-                                if (query.isNotEmpty()) {
-                                    MikaTooltipIconButton(description = "Clear search", onClick = { onQueryChange("") }) {
+                                if (activeQueryText.isNotEmpty()) {
+                                    MikaTooltipIconButton(
+                                        description = "Clear search",
+                                        onClick = {
+                                            if (selectedSourceTab == SearchSourceTab.YOUTUBE) {
+                                                youTubeViewModel?.onQueryChanged("")
+                                            } else {
+                                                onQueryChange("")
+                                            }
+                                        }
+                                    ) {
                                         Icon(MikaIcons.Close, contentDescription = "Clear search", modifier = Modifier.size(20.dp))
                                     }
                                 }
                             },
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onCommitQuery(query) }),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    if (selectedSourceTab == SearchSourceTab.YOUTUBE) {
+                                        youTubeViewModel?.submitQuery()
+                                    } else {
+                                        onCommitQuery(query)
+                                    }
+                                }
+                            ),
                             shape = RoundedCornerShape(50),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = MaterialTheme.colorScheme.surface,
@@ -240,11 +328,26 @@ fun SearchScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(end = 8.dp)
+                                .focusRequester(searchFocusRequester)
                                 .testTag("search_input")
                         )
                     }
 
-                if (query.isNotBlank() && !results.isEmpty) {
+                    SecondaryTabRow(
+                        selectedTabIndex = selectedSourceTab.ordinal,
+                        containerColor = Color.Transparent
+                    ) {
+                        SearchSourceTab.entries.forEach { tab ->
+                            Tab(
+                                selected = selectedSourceTab == tab,
+                                onClick = { selectedSourceTab = tab },
+                                text = { Text(tab.label, fontWeight = FontWeight.Bold) },
+                                modifier = Modifier.testTag("search_source_tab_${tab.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                if (selectedSourceTab == SearchSourceTab.LOCAL && query.isNotBlank() && !results.isEmpty) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -255,13 +358,13 @@ fun SearchScreen(
                         SearchScopeFilter.entries.forEach { scope ->
                             val count = when (scope) {
                                 SearchScopeFilter.ALL -> results.songs.size + results.artists.size + results.albumArtists.size +
-                                    results.albums.size + results.genres.size + results.playlists.size + results.folders.size + results.videos.size
+                                    results.albums.size + results.genres.size + results.playlists.size + results.smartPlaylists.size + results.folders.size + results.videos.size
                                 SearchScopeFilter.SONGS -> results.songs.size
                                 SearchScopeFilter.ARTISTS -> results.artists.size
                                 SearchScopeFilter.ALBUM_ARTISTS -> results.albumArtists.size
                                 SearchScopeFilter.ALBUMS -> results.albums.size
                                 SearchScopeFilter.GENRES -> results.genres.size
-                                SearchScopeFilter.PLAYLISTS -> results.playlists.size
+                                SearchScopeFilter.PLAYLISTS -> results.playlists.size + results.smartPlaylists.size
                                 SearchScopeFilter.FOLDERS -> results.folders.size
                                 SearchScopeFilter.VIDEOS -> results.videos.size
                             }
@@ -386,11 +489,11 @@ fun SearchScreen(
                                         )
                                     }
                                 }
-                                DropdownMenu(
+                                MikaDropdownMenu(
                                     expanded = showSearchActionsMenu,
                                     onDismissRequest = { showSearchActionsMenu = false }
                                 ) {
-                                    DropdownMenuItem(
+                                    MikaDropdownMenuItem(
                                         leadingIcon = { Icon(MikaIcons.PlayBold, null, modifier = Modifier.size(18.dp)) },
                                         text = { Text("Play All", fontWeight = FontWeight.SemiBold) },
                                         onClick = {
@@ -399,7 +502,7 @@ fun SearchScreen(
                                             results.songs.firstOrNull()?.let { onPlaySong(it, results.songs) }
                                         }
                                     )
-                                    DropdownMenuItem(
+                                    MikaDropdownMenuItem(
                                         leadingIcon = { Icon(MikaIcons.Shuffle, null, modifier = Modifier.size(18.dp)) },
                                         text = { Text("Shuffle All", fontWeight = FontWeight.SemiBold) },
                                         onClick = {
@@ -413,7 +516,7 @@ fun SearchScreen(
                                             }
                                         }
                                     )
-                                    DropdownMenuItem(
+                                    MikaDropdownMenuItem(
                                         leadingIcon = { Icon(MikaIcons.Queue, null, modifier = Modifier.size(18.dp)) },
                                         text = { Text("Add All to Queue", fontWeight = FontWeight.SemiBold) },
                                         onClick = {
@@ -427,7 +530,7 @@ fun SearchScreen(
                                             }
                                         }
                                     )
-                                    DropdownMenuItem(
+                                    MikaDropdownMenuItem(
                                         leadingIcon = { Icon(MikaIcons.SelectAll, null, modifier = Modifier.size(18.dp)) },
                                         text = { Text("Select All (${results.songs.size})", fontWeight = FontWeight.SemiBold) },
                                         onClick = {
@@ -444,75 +547,91 @@ fun SearchScreen(
         }
     }
     ) { padding ->
-        if (query.isBlank()) {
+        if (selectedSourceTab == SearchSourceTab.YOUTUBE) {
+            if (youTubeViewModel != null) {
+                YouTubeSearchTabContent(
+                    viewModel = youTubeViewModel,
+                    onOpenWatch = onOpenYouTubeWatch,
+                    onOpenChannel = onOpenYouTubeChannel,
+                    onOpenPlaylist = onOpenYouTubePlaylist,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "YouTube search is unavailable.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else if (query.isBlank()) {
+            val miniInset = LocalMikaMiniPlayerBottomInset.current
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 32.dp + miniInset),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 if (history.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Recent Searches", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        TextButton(onClick = { confirmClearHistory = true }) {
-                            Text("Clear all")
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Recent Searches", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            TextButton(onClick = { confirmClearHistory = true }) {
+                                Text("Clear all")
+                            }
                         }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        history.forEach { item ->
-                            InputChip(
-                                selected = false,
-                                onClick = { onQueryChange(item) },
-                                label = { Text(item) },
-                                leadingIcon = {
-                                    Icon(MikaIcons.Clock, null, modifier = Modifier.size(16.dp))
-                                },
-                                trailingIcon = {
-                                    Icon(
-                                        imageVector = MikaIcons.Close,
-                                        contentDescription = "Remove $item",
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clickable { onRemoveHistoryItem(item) }
-                                    )
-                                }
-                            )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            history.forEach { item ->
+                                InputChip(
+                                    selected = false,
+                                    onClick = { onQueryChange(item) },
+                                    label = { Text(item) },
+                                    leadingIcon = {
+                                        Icon(MikaIcons.Clock, null, modifier = Modifier.size(16.dp))
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            imageVector = MikaIcons.Close,
+                                            contentDescription = "Remove $item",
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable { onRemoveHistoryItem(item) }
+                                        )
+                                    }
+                                )
+                            }
                         }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            imageVector = MikaIcons.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(54.dp)
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "Search Your Music",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Find songs, artists, album artists, albums, folders, and videos.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
+
+                // Local-only Browse category grid (hidden on YouTube tab & during active search)
+                SearchLocalBrowseGrid(
+                    onBrowseSongs = onBrowseSongs,
+                    onBrowseAlbums = onBrowseAlbums,
+                    onBrowseArtists = onBrowseArtists,
+                    onBrowseGenres = onBrowseGenres,
+                    onBrowseFolders = onBrowseFolders,
+                    onBrowsePlaylists = onBrowsePlaylists,
+                    onBrowseComposers = onBrowseComposers,
+                    onBrowseYears = onBrowseYears
+                )
             }
         } else if (results.isEmpty) {
             Column(
@@ -693,8 +812,59 @@ fun SearchScreen(
                     }
                 }
 
-                if (results.playlists.isNotEmpty() && (activeFilter == SearchScopeFilter.ALL || activeFilter == SearchScopeFilter.PLAYLISTS)) {
-                    item { GroupTitle("Playlists (${results.playlists.size})") }
+                if ((results.playlists.isNotEmpty() || results.smartPlaylists.isNotEmpty()) && (activeFilter == SearchScopeFilter.ALL || activeFilter == SearchScopeFilter.PLAYLISTS)) {
+                    item { GroupTitle("Playlists (${results.playlists.size + results.smartPlaylists.size})") }
+                    items(results.smartPlaylists, key = { "spl_${it.smartPlaylist.id}" }, contentType = { "smart_playlist_row" }) { item ->
+                        val spl = item.smartPlaylist
+                        Surface(
+                            onClick = {
+                                onCommitQuery(query)
+                                onOpenSmartPlaylist(spl.id)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                PlaylistCollageArtwork(songs = item.songs, modifier = Modifier.size(46.dp))
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = spl.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.smart_playlist_badge),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Text("${item.matchingCount} tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Icon(
+                                    imageVector = MikaIcons.MagicPen,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
                     items(results.playlists, key = { "pl_${it.id}" }, contentType = { "playlist_row" }) { pl ->
                         Surface(
                             onClick = {
@@ -844,3 +1014,131 @@ private fun GroupTitle(text: String) {
         modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
     )
 }
+
+private data class BrowseCategorySpec(
+    val id: String,
+    val title: String,
+    val icon: ImageVector,
+    val tint: Color,
+    val onClick: () -> Unit
+)
+
+@Composable
+private fun SearchLocalBrowseGrid(
+    onBrowseSongs: () -> Unit,
+    onBrowseAlbums: () -> Unit,
+    onBrowseArtists: () -> Unit,
+    onBrowseGenres: () -> Unit,
+    onBrowseFolders: () -> Unit,
+    onBrowsePlaylists: () -> Unit,
+    onBrowseComposers: () -> Unit,
+    onBrowseYears: () -> Unit
+) {
+    val mikaColors = LocalMikaColors.current
+    val primary = MaterialTheme.colorScheme.primary
+    val secondary = mikaColors.accentSecondary
+    val tertiary = MaterialTheme.colorScheme.tertiary
+
+    val categories = remember(
+        primary, secondary, tertiary,
+        onBrowseSongs, onBrowseAlbums, onBrowseArtists, onBrowseGenres,
+        onBrowseFolders, onBrowsePlaylists, onBrowseComposers, onBrowseYears
+    ) {
+        listOf(
+            BrowseCategorySpec("songs", "Songs", MikaIcons.MusicNote, primary, onBrowseSongs),
+            BrowseCategorySpec("albums", "Albums", MikaIcons.Disc, lerp(primary, tertiary, 0.55f), onBrowseAlbums),
+            BrowseCategorySpec("artists", "Artists", MikaIcons.User, lerp(secondary, Color(0xFFEC4899), 0.35f), onBrowseArtists),
+            BrowseCategorySpec("genres", "Genres", MikaIcons.Category, tertiary, onBrowseGenres),
+            BrowseCategorySpec("folders", "Folders", MikaIcons.Folder, lerp(tertiary, Color(0xFF10B981), 0.50f), onBrowseFolders),
+            BrowseCategorySpec("playlists", "Playlists", MikaIcons.Playlist, lerp(secondary, Color(0xFFF59E0B), 0.35f), onBrowsePlaylists),
+            BrowseCategorySpec("composers", "Composers", MikaIcons.Edit, lerp(primary, secondary, 0.50f), onBrowseComposers),
+            BrowseCategorySpec("years", "Years", MikaIcons.Calendar, lerp(primary, Color(0xFFEF4444), 0.42f), onBrowseYears)
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("search_browse_grid"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Browse",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+        )
+
+        categories.chunked(2).forEach { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                pair.forEach { spec ->
+                    SearchBrowseCard(
+                        spec = spec,
+                        isDark = mikaColors.isDark,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (pair.size == 1) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchBrowseCard(
+    spec: BrowseCategorySpec,
+    isDark: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val cardShape = RoundedCornerShape(22.dp)
+    val base = if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else Color.White
+    val gradStart = lerp(base, spec.tint, if (isDark) 0.12f else 0.06f)
+    val gradEnd = lerp(base, spec.tint, if (isDark) 0.28f else 0.20f)
+    val borderStroke = BorderStroke(
+        width = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.40f else 0.48f)
+    )
+
+    Surface(
+        shape = cardShape,
+        color = Color.Transparent,
+        border = borderStroke,
+        modifier = modifier
+            .height(98.dp)
+            .clip(cardShape)
+            .clickable(onClick = spec.onClick)
+            .testTag("search_browse_card_${spec.id}")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.linearGradient(listOf(gradStart, gradEnd)))
+        ) {
+            Icon(
+                imageVector = spec.icon,
+                contentDescription = null,
+                tint = (if (isDark) Color.White else spec.tint).copy(alpha = if (isDark) 0.16f else 0.22f),
+                modifier = Modifier
+                    .size(66.dp)
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 8.dp, y = 10.dp)
+            )
+            Text(
+                text = spec.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            )
+        }
+    }
+}
+

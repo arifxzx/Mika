@@ -30,12 +30,12 @@ import dev.sagor.mika.model.Song
 import dev.sagor.mika.model.VideoItem
 import dev.sagor.mika.model.VideoPlaybackUiState
 import dev.sagor.mika.ui.components.SongRow
-import dev.sagor.mika.ui.screens.CacheViewerScreen
 import dev.sagor.mika.ui.screens.FullVideoPlayerScreen
 import dev.sagor.mika.ui.screens.SettingsCategory
+import dev.sagor.mika.ui.screens.settings.SettingsScreen
 import dev.sagor.mika.ui.screens.VIDEO_2X_INDICATOR_HIDE_DELAY_MS
 import dev.sagor.mika.ui.screens.computeCentroidZoomPan
-import dev.sagor.mika.ui.screens.settings.settingsVideoCategoryItems
+import dev.sagor.mika.ui.screens.settings.sections.settingsVideoCategoryItems
 import dev.sagor.mika.ui.theme.MikaTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -154,60 +154,107 @@ class MikaSection678RobolectricTest {
     }
 
     @Test
-    fun cacheViewerScreenShowsAllSixCachesAndClearsAndRefreshes() {
+    fun storageSettingsShowsAllSevenCachesPerRowClearAndClearAllAndRefreshes() {
         var breakdown by mutableStateOf(
             CacheBreakdown(
                 artworkBytes = 1_048_576L,
                 videoThumbBytes = 2_097_152L,
                 waveformBytes = 524_288L,
                 lyricsBytes = 262_144L,
+                youtubeImagesBytes = 1_500_000L,
                 metadataBytes = 786_432L,
                 coilDiskBytes = 1_572_864L
             )
         )
         var refreshCalls = 0
         var clearCalls = 0
+        var youtubeRowClears = 0
 
         composeTestRule.setContent {
             MikaTheme(settings = AppSettings()) {
-                CacheViewerScreen(
+                SettingsScreen(
+                    settings = AppSettings(),
                     cacheSizeBytes = breakdown.totalBytes,
                     cacheBreakdown = breakdown,
+                    isScanning = false,
+                    songCount = 5,
+                    trashedCount = 0,
+                    availableFolders = emptyList(),
+                    initialCategoryName = SettingsCategory.STORAGE.name,
                     onBack = {},
                     onRefreshCacheBreakdown = { refreshCalls++ },
+                    onSetThemeMode = {},
+                    onSetAccentColor = {},
+                    onSetCustomAccentColor = {},
+                    onSetAutoColoring = {},
+                    onSetFontScale = {},
+                    onSetGradientStyle = {},
+                    onSetGradientTargets = { _, _, _ -> },
+                    onToggleTabEnabled = {},
+                    onMoveTab = { _, _ -> },
+                    onSetDefaultTab = {},
+                    onRefreshFolders = {},
+                    onToggleExcludedFolder = {},
+                    onClearExcludedFolders = {},
+                    onSetMinDurationSec = {},
+                    onSetMinFileSizeKb = {},
+                    onRescanLibrary = {},
+                    onSetShowLyricsBadges = {},
+                    onSetGapless = {},
+                    onSetCrossfade = {},
+                    onSetSkipInterval = {},
+                    onSetRememberLastPosition = {},
+                    onSetAllowSimultaneousPlayback = {},
+                    onClearArtworkCache = {},
+                    onClearYouTubeCache = {
+                        youtubeRowClears++
+                        breakdown = breakdown.copy(youtubeImagesBytes = 0L, youtubeMetadataBytes = 0L)
+                    },
                     onClearAllAppCaches = {
                         clearCalls++
                         breakdown = CacheBreakdown()
-                    }
+                    },
+                    onClearPlaybackHistory = {},
+                    onClearSearchHistory = {},
+                    onOpenStatistics = {},
+                    onOpenTrash = {},
+                    onOpenBackup = {},
+                    onOpenAbout = {}
                 )
             }
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("cache_viewer_screen_total").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cache_viewer_total").performScrollTo().assertIsDisplayed()
         listOf(
-            "cache_viewer_item_artwork",
-            "cache_viewer_item_video_thumbs",
-            "cache_viewer_item_waveforms",
-            "cache_viewer_item_lyrics",
-            "cache_viewer_item_metadata",
-            "cache_viewer_item_coil_disk"
+            "cache_row_artwork",
+            "cache_row_video_thumbs",
+            "cache_row_waveforms",
+            "cache_row_lyrics",
+            "cache_row_youtube",
+            "cache_row_metadata",
+            "cache_row_coil_disk"
         ).forEach { tag ->
-            composeTestRule.onNodeWithTag("cache_viewer_screen").performScrollToNode(hasTestTag(tag))
-            composeTestRule.onNodeWithTag(tag).assertIsDisplayed()
+            composeTestRule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
         }
 
-        val initialRefreshes = refreshCalls
-        composeTestRule.onNodeWithTag("cache_viewer_screen_clear_button").assertIsDisplayed().performClick()
+        // Per-row Clear for YouTube works immediately without clearing other caches
+        composeTestRule.onNodeWithTag("clear_cache_row_youtube").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("cache_viewer_confirm_dialog").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("confirm_clear_cache_button").assertIsDisplayed().performClick()
+        assertEquals(1, youtubeRowClears)
+
+        val initialRefreshes = refreshCalls
+        composeTestRule.onNodeWithTag("cache_viewer_clear_button").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_confirm_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("confirm_clear_action_button").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
         assertEquals(1, clearCalls)
+        composeTestRule.onNodeWithTag("cache_viewer_refresh").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
         assertTrue(refreshCalls > initialRefreshes)
-        composeTestRule.onNodeWithTag("cache_viewer_screen").performScrollToNode(hasTestTag("cache_viewer_screen_total"))
-        composeTestRule.onNodeWithTag("cache_viewer_screen_total").assertTextContains("0 B")
+        composeTestRule.onNodeWithTag("cache_viewer_total").performScrollTo().assertTextContains("0 B")
     }
 
     @Test
@@ -257,11 +304,14 @@ class MikaSection678RobolectricTest {
             .performScrollToNode(hasTestTag("remember_video_position_switch"))
         composeTestRule.onNodeWithTag("remember_video_position_switch").assertIsDisplayed().performClick()
         composeTestRule.onNodeWithTag("video_settings_lazy_column")
-            .performScrollToNode(hasTestTag("video_speed_chip_1.25"))
+            .performScrollToNode(hasTestTag("video_default_speed_dropdown"))
+        composeTestRule.onNodeWithTag("video_default_speed_dropdown").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("video_speed_chip_1.25").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("video_settings_lazy_column")
-            .performScrollToNode(hasTestTag("video_seek_step_chip_30"))
-        composeTestRule.onNodeWithTag("video_seek_step_chip_30").assertIsDisplayed()
+            .performScrollToNode(hasTestTag("video_skip_duration_dropdown"))
+        composeTestRule.onNodeWithTag("video_skip_duration_dropdown").assertIsDisplayed()
 
         assertTrue(rememberToggled)
         assertEquals(1.25f, speedChosen, 0.01f)
@@ -380,7 +430,6 @@ class MikaSection678RobolectricTest {
         )
 
         var selectedQueueIdx = -1
-        var floatingPipEnabled = false
 
         composeTestRule.setContent {
             MikaTheme(settings = AppSettings()) {
@@ -407,7 +456,7 @@ class MikaSection678RobolectricTest {
                     sharedQueue = listOf(audioSong, videoSong),
                     sharedQueueIndex = 1,
                     onSelectSharedQueueIndex = { selectedQueueIdx = it },
-                    onEnableFloatingMiniPlayer = { floatingPipEnabled = true }
+                    soundControlContent = {}
                 )
             }
         }
@@ -420,6 +469,9 @@ class MikaSection678RobolectricTest {
         // Only Queue & More at top right; playback controls sit ABOVE the seekbar
         composeTestRule.onNodeWithTag("video_queue_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("video_more_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("video_dock_quick_actions").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("video_time_elapsed").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("video_time_total").assertIsDisplayed()
 
         val transportBounds = composeTestRule.onNodeWithTag("video_transport_row")
             .assertIsDisplayed()
@@ -444,11 +496,11 @@ class MikaSection678RobolectricTest {
         composeTestRule.onNodeWithTag("video_queue_close_button").performClick()
         composeTestRule.waitForIdle()
 
-        // More menu includes Floating Mini Player
+        // Floating Mini Player was removed; More menu exposes Sound Control instead
         composeTestRule.onNodeWithTag("video_more_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("video_more_floating_mini_player").performScrollTo().assertIsDisplayed().performClick()
-        assertTrue(floatingPipEnabled)
+        composeTestRule.onNodeWithTag("video_more_floating_mini_player").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("video_more_sound_control").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -508,7 +560,7 @@ class MikaSection678RobolectricTest {
             dev.sagor.mika.cache.MikaPersistentCache.CacheCategory.VIDEO_THUMBS
         )
         assertEquals(expectedVideoThumbsDir.absolutePath, cachedFile!!.parentFile?.absolutePath)
-        assertEquals(0, dev.sagor.mika.cache.PerTrackArtworkCache.fullDir(context).listFiles()?.count { !it.name.startsWith(".") } ?: 0)
+        assertFalse(java.io.File(dev.sagor.mika.cache.CacheStorage.baseDir(context), "artwork_full").exists())
         assertEquals(0, dev.sagor.mika.cache.PerTrackArtworkCache.thumbDir(context).listFiles()?.count { !it.name.startsWith(".") } ?: 0)
         assertEquals(0, dev.sagor.mika.cache.MikaPersistentCache.categoryDir(
             context,
@@ -622,8 +674,8 @@ class MikaSection678RobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("repeat_popup_menu").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Repeat Mode", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("OFF", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("repeat_option_stop_last").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Repeat 1×", useUnmergedTree = true).assertIsDisplayed()
 
         // All old subtitles are removed
         composeTestRule.onNodeWithText("Play queue once without looping", useUnmergedTree = true).assertDoesNotExist()
@@ -632,10 +684,15 @@ class MikaSection678RobolectricTest {
         composeTestRule.onNodeWithText("Loop entire queue in order", useUnmergedTree = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("Loop entire queue in shuffled order", useUnmergedTree = true).assertDoesNotExist()
 
-        // 1-tap preset chips trigger repeat count directly
-        composeTestRule.onNodeWithText("5×", useUnmergedTree = true).assertIsDisplayed().performClick()
+        // Preset chips (2x, 3x, 5x, 10x) were removed while keeping -/+ stepper
+        composeTestRule.onNodeWithText("3×", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("5×", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("10×", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("repeat_more_increment").performClick()
         composeTestRule.waitForIdle()
-        assertEquals(5, pickedRepeatMore)
+        composeTestRule.onNodeWithTag("repeat_option_more_times").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(2, pickedRepeatMore)
     }
 
     @Test

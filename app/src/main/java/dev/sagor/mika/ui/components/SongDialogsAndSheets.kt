@@ -1,6 +1,8 @@
 package dev.sagor.mika.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -35,34 +38,55 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.size.Size
+import dev.sagor.mika.media.VideoScanner
+import dev.sagor.mika.media.toArtworkRequest
 import dev.sagor.mika.model.MoodPresets
 import dev.sagor.mika.model.Playlist
 import dev.sagor.mika.model.Song
 import dev.sagor.mika.model.SortDirection
 import dev.sagor.mika.model.SortField
+import dev.sagor.mika.model.VideoItem
+import dev.sagor.mika.model.toLibrarySong
 import dev.sagor.mika.ui.icons.MikaIcons
+import dev.sagor.mika.ui.theme.LocalMikaColors
 import dev.sagor.mika.util.Formatters
+import dev.sagor.mika.util.MediaPathFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -331,18 +355,88 @@ private fun ActionDialogRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+sealed interface MediaInfoTarget {
+    data class Audio(val song: Song) : MediaInfoTarget
+    data class Video(val video: VideoItem) : MediaInfoTarget
+}
+
 @Composable
 fun SongInfoDialog(
     song: Song,
     onDismiss: () -> Unit
 ) {
+    MediaInfoDialog(
+        target = MediaInfoTarget.Audio(song),
+        onDismiss = onDismiss
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MediaInfoDialog(
+    target: MediaInfoTarget,
+    onDismiss: () -> Unit
+) {
     val accent = MaterialTheme.colorScheme.primary
-    val hasValidAlbum = song.album.isNotBlank() &&
-        !song.album.equals("<unknown>", ignoreCase = true) &&
-        !song.album.equals("unknown", ignoreCase = true) &&
-        !song.album.equals("unknown album", ignoreCase = true) &&
-        !song.album.equals(song.artist, ignoreCase = true)
+    val mikaColors = LocalMikaColors.current
+    val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    var copiedPath by remember(target) { mutableStateOf(false) }
+    var techInfo by remember(target) { mutableStateOf<ExtractedMediaTechInfo?>(null) }
+
+    val isVideo = target is MediaInfoTarget.Video
+    val dialogTag = if (isVideo) "video_info_dialog" else "song_info_dialog"
+    val headerTitle = if (isVideo) "Video Information" else "Audio Information"
+    val mediaBadge = if (isVideo) "VIDEO" else "AUDIO"
+
+    val rawUri = when (target) {
+        is MediaInfoTarget.Audio -> target.song.contentUri
+        is MediaInfoTarget.Video -> target.video.contentUri
+    }
+    val rawFilePath = when (target) {
+        is MediaInfoTarget.Audio -> target.song.filePath
+        is MediaInfoTarget.Video -> ""
+    }
+    val rawPath = when (target) {
+        is MediaInfoTarget.Audio -> target.song.filePath.ifBlank { target.song.contentUri }
+        is MediaInfoTarget.Video -> target.video.contentUri.ifBlank { target.video.folderPath }
+    }
+    val rawFolder = when (target) {
+        is MediaInfoTarget.Audio -> target.song.folderName.ifBlank { target.song.folderPath }
+        is MediaInfoTarget.Video -> target.video.folderName.ifBlank { target.video.folderPath }
+    }
+    val mediaTitle = when (target) {
+        is MediaInfoTarget.Audio -> target.song.title
+        is MediaInfoTarget.Video -> target.video.title
+    }
+    val decodedPath = remember(rawPath, rawFolder, mediaTitle) {
+        MediaPathFormatter.decodeMediaPath(
+            rawPath = rawPath,
+            folderName = rawFolder,
+            fileNameFallback = mediaTitle
+        )
+    }
+    val decodedFolder = remember(rawFolder, decodedPath) {
+        MediaPathFormatter.formatFolderDisplay(rawFolder, decodedPath)
+    }
+
+    LaunchedEffect(rawUri, rawFilePath, isVideo) {
+        techInfo = withContext(Dispatchers.IO) {
+            extractMediaTechInfo(
+                context = context,
+                contentUri = rawUri,
+                filePath = rawFilePath,
+                isVideo = isVideo
+            )
+        }
+    }
+
+    val containerBg = when {
+        mikaColors.isDark && mikaColors.usePitchBlack -> Color(0xFF0E1017)
+        mikaColors.isDark -> mikaColors.surfaceElevated
+        else -> MaterialTheme.colorScheme.surface
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -351,20 +445,21 @@ fun SongInfoDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .widthIn(max = 460.dp)
-                .testTag("song_info_dialog"),
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surface,
+                .padding(horizontal = 16.dp, vertical = 20.dp)
+                .widthIn(max = 480.dp)
+                .testTag(dialogTag),
+            shape = RoundedCornerShape(26.dp),
+            color = containerBg,
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.22f)),
             tonalElevation = 8.dp
         ) {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
                     .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Header
+                // Header with icon, title, media badge, close
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -372,45 +467,63 @@ fun SongInfoDialog(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(accent.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = MikaIcons.InfoCircle,
+                                imageVector = if (isVideo) MikaIcons.VideoLinear else MikaIcons.MusicNote,
                                 contentDescription = null,
                                 tint = accent,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
-                        Text(
-                            text = "Audio Information",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = headerTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = accent.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = mediaBadge,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        letterSpacing = 0.7.sp
+                                    ),
+                                    color = accent,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                     }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = MikaIcons.Close,
                             contentDescription = "Close",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
 
-                // Artwork + Track Headline Card
+                // Hero Media Preview Card
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(0.75.dp, mikaColors.glassBorder.copy(alpha = 0.45f))
                 ) {
                     Row(
                         modifier = Modifier
@@ -419,77 +532,289 @@ fun SongInfoDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        TrackArtwork(
-                            song = song,
-                            cornerRadius = 12.dp,
-                            bitmapSizePx = 160,
-                            modifier = Modifier.size(62.dp)
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = song.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = song.artist,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = accent,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (hasValidAlbum) {
-                                Text(
-                                    text = song.album,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        when (target) {
+                            is MediaInfoTarget.Audio -> {
+                                val song = target.song
+                                val hasValidAlbum = song.album.isNotBlank() &&
+                                    !song.album.equals("<unknown>", ignoreCase = true) &&
+                                    !song.album.equals("unknown", ignoreCase = true) &&
+                                    !song.album.equals("unknown album", ignoreCase = true) &&
+                                    !song.album.equals(song.artist, ignoreCase = true)
+
+                                TrackArtwork(
+                                    song = song,
+                                    cornerRadius = 14.dp,
+                                    bitmapSizePx = 220,
+                                    modifier = Modifier.size(68.dp)
                                 )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = song.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = song.artist.ifBlank { "Unknown Artist" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (hasValidAlbum) {
+                                        Text(
+                                            text = song.album,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            is MediaInfoTarget.Video -> {
+                                val video = target.video
+                                val thumbRequest = remember(video.contentUri, video.thumbnailPath, video.dateAddedSec) {
+                                    val diskThumb = VideoScanner.getValidCachedThumbnailFile(context, video.contentUri)
+                                    if (diskThumb != null) {
+                                        ImageRequest.Builder(context)
+                                            .data(diskThumb)
+                                            .allowHardware(false)
+                                            .memoryCachePolicy(CachePolicy.ENABLED)
+                                            .diskCachePolicy(CachePolicy.DISABLED)
+                                            .size(Size(420, 260))
+                                            .build()
+                                    } else {
+                                        ImageRequest.Builder(context)
+                                            .data(video.toLibrarySong().toArtworkRequest())
+                                            .allowHardware(false)
+                                            .memoryCachePolicy(CachePolicy.ENABLED)
+                                            .diskCachePolicy(CachePolicy.DISABLED)
+                                            .size(Size(420, 260))
+                                            .build()
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .width(102.dp)
+                                        .height(62.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = MikaIcons.VideoLinear,
+                                        contentDescription = null,
+                                        tint = accent.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    AsyncImage(
+                                        model = thumbRequest,
+                                        contentDescription = video.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = video.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (decodedFolder.isNotBlank()) {
+                                        Text(
+                                            text = decodedFolder,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = accent,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    val w = techInfo?.width ?: video.width
+                                    val h = techInfo?.height ?: video.height
+                                    if (w > 0 && h > 0) {
+                                        Text(
+                                            text = "$w × $h",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // Quick Metric Pills
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AudioMetricChip("Duration", Formatters.formatDuration(song.durationMs), accent)
-                    AudioMetricChip("Format", song.mimeType.substringAfter("/").uppercase(), accent)
-                    AudioMetricChip("Size", Formatters.formatFileSize(song.sizeBytes), accent)
-                    AudioMetricChip("Plays", "${song.playCount}", accent)
+                // 2-Column Pastel Capsule Technical Cards (reference design)
+                val techTiles = remember(target, techInfo) {
+                    when (target) {
+                        is MediaInfoTarget.Audio -> buildAudioTechTiles(target.song, techInfo)
+                        is MediaInfoTarget.Video -> buildVideoTechTiles(target.video, techInfo)
+                    }
                 }
+                MediaTechInfoGrid(tiles = techTiles)
 
-                // Grouped Details Card
+                // Location & Decoded File Path Card
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(0.75.dp, mikaColors.glassBorder.copy(alpha = 0.45f))
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(9.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (song.genre.isNotBlank()) InfoRow("Genre", song.genre)
-                        if (song.year > 0) InfoRow("Release Year", "${song.year}")
-                        InfoRow("MIME Type", song.mimeType)
-                        if (song.lastPlayedAt > 0L) {
-                            InfoRow("Last Played", Formatters.formatTimestamp(song.lastPlayedAt))
+                        if (decodedFolder.isNotBlank()) {
+                            InfoRow("Folder", decodedFolder)
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                         }
-                        InfoRow("Folder", song.folderName)
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                        InfoRow("File Path", song.filePath.ifBlank { song.contentUri })
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "File Path",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = decodedPath.ifBlank { "Unavailable" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.testTag("media_info_file_path")
+                                )
+                            }
+                            if (decodedPath.isNotBlank()) {
+                                Surface(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(decodedPath))
+                                        copiedPath = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = accent.copy(alpha = if (copiedPath) 0.22f else 0.12f),
+                                    modifier = Modifier.testTag("media_info_copy_path_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (copiedPath) MikaIcons.Check else MikaIcons.Copy,
+                                            contentDescription = if (copiedPath) "Path copied" else "Copy path",
+                                            tint = accent,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = if (copiedPath) "Copied" else "Copy",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = accent
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+
+                // Extended Technical & Stream Details
+                val technicalDetails = remember(target, techInfo) {
+                    buildList {
+                        when (target) {
+                            is MediaInfoTarget.Audio -> {
+                                val song = target.song
+                                techInfo?.audioCodec?.let { add(Triple(MikaIcons.Cpu, "Audio Codec", it)) }
+                                val mime = techInfo?.mimeType ?: song.mimeType
+                                if (mime.isNotBlank()) add(Triple(MikaIcons.DocumentText, "MIME Type", mime))
+                                if (techInfo?.hasEmbeddedArt == true || song.hasArtwork) {
+                                    add(Triple(MikaIcons.ArtworkImage, "Artwork", if (techInfo?.hasEmbeddedArt == true) "Embedded" else "Cached"))
+                                }
+                            }
+                            is MediaInfoTarget.Video -> {
+                                val video = target.video
+                                val w = techInfo?.width?.takeIf { it > 0 } ?: video.width
+                                val h = techInfo?.height?.takeIf { it > 0 } ?: video.height
+                                formatAspectRatio(w, h)?.let { add(Triple(MikaIcons.AspectRatio, "Aspect Ratio", it)) }
+                                techInfo?.sampleRateHz?.let { add(Triple(MikaIcons.WaveSineBroken, "Sample Rate", formatSampleRate(it))) }
+                                techInfo?.channelCount?.let { add(Triple(MikaIcons.StereoChannelsBroken, "Channels", formatChannels(it))) }
+                                techInfo?.rotationDeg?.takeIf { it != 0 }?.let { add(Triple(MikaIcons.RotateScreen, "Rotation", "${it}°")) }
+                                val mime = techInfo?.mimeType ?: video.mimeType
+                                if (mime.isNotBlank()) add(Triple(MikaIcons.DocumentText, "MIME Type", mime))
+                            }
+                        }
+                    }
+                }
+                MediaExtraDetailsSection(
+                    title = "Stream & Container",
+                    entries = technicalDetails
+                )
+
+                // Extended Library & Tag Metadata
+                val libraryDetails = remember(target, techInfo) {
+                    buildList {
+                        when (target) {
+                            is MediaInfoTarget.Audio -> {
+                                val song = target.song
+                                val albumArtistVal = song.albumArtist.ifBlank { techInfo?.albumArtist.orEmpty() }
+                                if (albumArtistVal.isNotBlank()) add(Triple(MikaIcons.User, "Album Artist", albumArtistVal))
+                                techInfo?.composer?.let { add(Triple(MikaIcons.Edit, "Composer", it)) }
+                                if (song.genre.isNotBlank()) add(Triple(MikaIcons.Category, "Genre", song.genre))
+                                if (song.year > 0) add(Triple(MikaIcons.Calendar, "Release Year", "${song.year}"))
+                                val trackText = techInfo?.trackNumber ?: song.trackNumber.takeIf { it > 0 }?.toString()
+                                val discText = techInfo?.discNumber
+                                when {
+                                    trackText != null && discText != null -> add(Triple(MikaIcons.Queue, "Track / Disc", "$trackText  •  Disc $discText"))
+                                    trackText != null -> add(Triple(MikaIcons.Queue, "Track Number", trackText))
+                                    discText != null -> add(Triple(MikaIcons.DiscSimpleBroken, "Disc Number", discText))
+                                }
+                                techInfo?.bpm?.let { add(Triple(MikaIcons.SoundControl, "BPM", it)) }
+                                add(Triple(MikaIcons.PlayCircleBroken, "Play Count", "${song.playCount}"))
+                                if (song.rating > 0) add(Triple(MikaIcons.StarFilled, "Rating", "${song.rating} / 5"))
+                                if (song.mood.isNotBlank()) add(Triple(MikaIcons.Mood, "Mood", song.mood))
+                                add(Triple(MikaIcons.Lyrics, "Lyrics", if (song.hasLyrics) "Available" else "None"))
+                                if (song.dateAddedSec > 0L) add(Triple(MikaIcons.CalendarTick, "Date Added", Formatters.formatTimestamp(song.dateAddedSec * 1000L)))
+                                val modifiedMs = techInfo?.fileLastModifiedMs ?: song.dateModifiedSec.takeIf { it > 0L }?.times(1000L)
+                                if (modifiedMs != null && modifiedMs > 0L) {
+                                    add(Triple(MikaIcons.Clock, "Last Modified", Formatters.formatTimestamp(modifiedMs)))
+                                }
+                                if (song.lastPlayedAt > 0L) add(Triple(MikaIcons.TimerBroken, "Last Played", Formatters.formatTimestamp(song.lastPlayedAt)))
+                            }
+                            is MediaInfoTarget.Video -> {
+                                val video = target.video
+                                if (video.lastPositionMs > 0L) add(Triple(MikaIcons.TimerBroken, "Resume At", Formatters.formatDuration(video.lastPositionMs)))
+                                if (video.rating > 0) add(Triple(MikaIcons.StarFilled, "Rating", "${video.rating} / 5"))
+                                if (video.mood.isNotBlank()) add(Triple(MikaIcons.Mood, "Mood", video.mood))
+                                if (video.dateAddedSec > 0L) add(Triple(MikaIcons.CalendarTick, "Date Added", Formatters.formatTimestamp(video.dateAddedSec * 1000L)))
+                                techInfo?.fileLastModifiedMs?.let { add(Triple(MikaIcons.Clock, "Last Modified", Formatters.formatTimestamp(it))) }
+                            }
+                        }
+                    }
+                }
+                MediaExtraDetailsSection(
+                    title = "Metadata & Activity",
+                    entries = libraryDetails
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -497,9 +822,10 @@ fun SongInfoDialog(
                 ) {
                     Button(
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(50)
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        Text("Done", fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 12.dp))
+                        Text("Done", fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 18.dp))
                     }
                 }
             }
@@ -508,10 +834,11 @@ fun SongInfoDialog(
 }
 
 @Composable
-private fun AudioMetricChip(label: String, value: String, accent: Color) {
+private fun MediaMetricChip(label: String, value: String, accent: Color) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = accent.copy(alpha = 0.11f)
+        color = accent.copy(alpha = 0.11f),
+        border = BorderStroke(0.75.dp, accent.copy(alpha = 0.22f))
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
@@ -562,8 +889,10 @@ fun <T> TypedSortBottomSheet(
     onDismiss: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
@@ -791,6 +1120,7 @@ fun SortBottomSheet(
 @Composable
 fun RenameTrackDialog(
     song: Song,
+    existingFileNamesInFolder: Set<String> = emptySet(),
     onConfirmRename: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -817,9 +1147,14 @@ fun RenameTrackDialog(
     var baseName by remember(song.id) { mutableStateOf(initialBase) }
     val illegalCharsRegex = remember { Regex("[/\\\\:*?\"<>|]") }
     val trimmed = baseName.trim()
+    val candidateFullName = if (extension.isNotEmpty()) "$trimmed.$extension" else trimmed
+    val isDuplicate = trimmed.isNotEmpty() &&
+        !trimmed.equals(initialBase, ignoreCase = true) &&
+        candidateFullName.lowercase() in existingFileNamesInFolder
     val errorText = when {
         trimmed.isEmpty() -> "File name cannot be empty"
         illegalCharsRegex.containsMatchIn(trimmed) -> "Avoid / \\ : * ? \" < > |"
+        isDuplicate -> "A file named \"$candidateFullName\" already exists"
         else -> null
     }
     val canSave = errorText == null && trimmed != initialBase
@@ -943,10 +1278,18 @@ fun CreateOrRenamePlaylistDialog(
     title: String,
     initialName: String = "",
     confirmLabel: String = "Save",
+    existingNamesLowercase: Set<String> = emptySet(),
+    excludeOriginalName: String? = null,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
+    val trimmed = name.trim()
+    val originalNorm = excludeOriginalName?.trim()?.lowercase()
+    val isDuplicate = trimmed.isNotEmpty() &&
+        trimmed.lowercase() in existingNamesLowercase &&
+        trimmed.lowercase() != originalNorm
+    val canConfirm = trimmed.isNotEmpty() && !isDuplicate
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -957,6 +1300,17 @@ fun CreateOrRenamePlaylistDialog(
                 onValueChange = { name = it },
                 label = { Text("Playlist name") },
                 singleLine = true,
+                isError = isDuplicate,
+                supportingText = if (isDuplicate) {
+                    {
+                        Text(
+                            text = "এই নামে প্লেলিস্ট আগেই আছে",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.testTag("playlist_duplicate_error")
+                        )
+                    }
+                } else null,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -966,12 +1320,12 @@ fun CreateOrRenamePlaylistDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (name.isNotBlank()) {
-                        onConfirm(name.trim())
+                    if (canConfirm) {
+                        onConfirm(trimmed)
                         onDismiss()
                     }
                 },
-                enabled = name.isNotBlank(),
+                enabled = canConfirm,
                 modifier = Modifier.testTag("playlist_confirm_button")
             ) {
                 Text(confirmLabel)
@@ -992,14 +1346,19 @@ fun AddToPlaylistSheet(
     songIdsToAdd: List<Long>,
     onSelectPlaylist: (Long) -> Unit,
     onCreateNewPlaylist: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    existingNamesLowercase: Set<String> = emptySet()
 ) {
     var showCreate by remember { mutableStateOf(false) }
+    val effectiveNames = remember(playlists, existingNamesLowercase) {
+        existingNamesLowercase + playlists.map { it.name.trim().lowercase() }
+    }
 
     if (showCreate) {
         CreateOrRenamePlaylistDialog(
             title = "New Playlist",
             confirmLabel = "Create & Add",
+            existingNamesLowercase = effectiveNames,
             onConfirm = { name ->
                 onCreateNewPlaylist(name)
                 onDismiss()
@@ -1102,182 +1461,274 @@ fun RateAndMoodDialog(
     var rating by remember(initialRating) { mutableStateOf(initialRating.coerceIn(0, 5)) }
     var mood by remember(initialMood) { mutableStateOf(initialMood) }
     val accent = MaterialTheme.colorScheme.primary
+    val gold = Color(0xFFF59E0B)
+    val ratingLabel = when (rating) {
+        1 -> "Skip it"
+        2 -> "Okay"
+        3 -> "Good track"
+        4 -> "Really love it"
+        5 -> "Masterpiece"
+        else -> "Tap a star to rate"
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 8.dp,
+            tonalElevation = 10.dp,
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.24f)),
             modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .widthIn(max = 368.dp)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 384.dp)
                 .testTag("rate_and_mood_dialog")
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = MikaIcons.Mood,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Mood & Rating",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = titleLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (isFavorite != null && onToggleFavorite != null) {
-                        MikaTooltipIconButton(
-                            description = if (isFavorite) "Remove from Favorites" else "Add to Favorites",
-                            onClick = onToggleFavorite,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isFavorite) MikaIcons.HeartBold else MikaIcons.HeartLinear,
-                                contentDescription = "Toggle Favorite",
-                                tint = if (isFavorite) Color(0xFFF43F5E) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Gradient header strip
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    accent.copy(alpha = 0.16f),
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.22f)
+                                )
                             )
-                        }
-                    }
-                }
-
-                // Compact Interactive 5-Star Pill
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    modifier = Modifier.fillMaxWidth()
+                        )
+                        .padding(horizontal = 18.dp, vertical = 16.dp)
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = accent.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.30f)),
+                            modifier = Modifier.size(44.dp)
                         ) {
-                            (1..5).forEach { star ->
-                                val filled = star <= rating
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (rating > 0) MikaIcons.StarFilled else MikaIcons.Mood,
+                                    contentDescription = null,
+                                    tint = if (rating > 0) gold else accent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Mood & Rating",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = titleLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (isFavorite != null && onToggleFavorite != null) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isFavorite) Color(0xFFF43F5E).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isFavorite) Color(0xFFF43F5E).copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                )
+                            ) {
                                 MikaTooltipIconButton(
-                                    description = "Rate $star ${if (star == 1) "star" else "stars"}",
-                                    onClick = { rating = if (rating == star) 0 else star },
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .testTag("rate_star_$star")
+                                    description = if (isFavorite) "Remove from Favorites" else "Add to Favorites",
+                                    onClick = onToggleFavorite
                                 ) {
                                     Icon(
-                                        imageVector = if (filled) MikaIcons.StarFilled else MikaIcons.Star,
-                                        contentDescription = "Rate $star stars",
-                                        tint = if (filled) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(22.dp)
+                                        imageVector = if (isFavorite) MikaIcons.HeartBold else MikaIcons.HeartLinear,
+                                        contentDescription = "Toggle Favorite",
+                                        tint = if (isFavorite) Color(0xFFF43F5E) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
                         }
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (rating > 0) Color(0xFFF59E0B).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                        ) {
-                            Text(
-                                text = if (rating > 0) "$rating/5" else "Unrated",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = if (rating > 0) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                            )
-                        }
                     }
                 }
 
-                // Compact Mood Chips
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    MoodPresets.entries.forEach { preset ->
-                        val selected = mood.equals(preset, ignoreCase = true)
-                        Surface(
-                            onClick = { mood = if (selected) "" else preset },
-                            shape = RoundedCornerShape(50),
-                            color = if (selected) accent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                        ) {
-                            Text(
-                                text = preset,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = mood,
-                    onValueChange = { mood = it },
-                    placeholder = { Text("Custom mood tag...", style = MaterialTheme.typography.bodySmall) },
-                    singleLine = true,
-                    trailingIcon = {
-                        if (mood.isNotEmpty()) {
-                            MikaTooltipIconButton(description = "Clear mood", onClick = { mood = "" }, modifier = Modifier.size(32.dp)) {
-                                Icon(MikaIcons.Close, contentDescription = "Clear mood", modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(12.dp),
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("mood_custom_input")
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    TextButton(onClick = onDismiss) {
-                        Text("Cancel", fontWeight = FontWeight.SemiBold)
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Button(
-                        onClick = {
-                            onSave(rating, mood.trim())
-                            onDismiss()
-                        },
-                        shape = RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("rate_mood_save")
+                    // Star Rating Card
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(
+                            1.dp,
+                            if (rating > 0) gold.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Save", fontWeight = FontWeight.Bold)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                (1..5).forEach { star ->
+                                    val filled = star <= rating
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(if (filled) gold.copy(alpha = 0.14f) else Color.Transparent)
+                                            .clickable { rating = if (rating == star) 0 else star }
+                                            .testTag("rate_star_$star")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (filled) MikaIcons.StarFilled else MikaIcons.Star,
+                                            contentDescription = "Rate $star stars",
+                                            tint = if (filled) gold else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (rating > 0) gold.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            ) {
+                                Text(
+                                    text = if (rating > 0) "$rating/5 · $ratingLabel" else ratingLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (rating > 0) gold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Mood Vibe Section
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Mood Vibe",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (mood.isNotBlank()) {
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable { mood = "" }
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MoodPresets.entries.forEach { preset ->
+                                val selected = mood.equals(preset, ignoreCase = true)
+                                Surface(
+                                    onClick = { mood = if (selected) "" else preset },
+                                    shape = RoundedCornerShape(50),
+                                    color = if (selected) accent else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) accent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                    )
+                                ) {
+                                    Text(
+                                        text = preset,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                                        ),
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = mood,
+                        onValueChange = { mood = it },
+                        label = { Text("Custom mood tag") },
+                        placeholder = { Text("e.g. Late Night Drive", style = MaterialTheme.typography.bodySmall) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = MikaIcons.Mood,
+                                contentDescription = null,
+                                tint = if (mood.isNotBlank()) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        singleLine = true,
+                        trailingIcon = {
+                            if (mood.isNotEmpty()) {
+                                MikaTooltipIconButton(description = "Clear mood", onClick = { mood = "" }) {
+                                    Icon(MikaIcons.Close, contentDescription = "Clear mood", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mood_custom_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("Cancel", fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                onSave(rating, mood.trim())
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .heightIn(min = 48.dp)
+                                .testTag("rate_mood_save")
+                        ) {
+                            Text("Save", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

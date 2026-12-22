@@ -4,7 +4,9 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
 import androidx.room.Transaction
+import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 
 data class PlaylistSongOrderRow(
@@ -20,6 +22,12 @@ data class TrackKeyRecord(
     val contentUri: String
 )
 
+enum class ArtworkExtractionStatus {
+    HAS_ART,
+    NO_ART,
+    FAILED
+}
+
 data class TrackExtractionResult(
     val songId: Long,
     val trackKey: String,
@@ -31,7 +39,26 @@ data class TrackExtractionResult(
     val hasArtwork: Boolean,
     val artworkExtracted: Boolean,
     val extractedAt: Long,
-    val hasLyrics: Boolean = false
+    val hasLyrics: Boolean = false,
+    val sampleRate: Int = 0,
+    val bitDepth: Int = 0,
+    val trackTotal: Int = 0,
+    val discNumber: Int = 0,
+    val discTotal: Int = 0,
+    val composer: String = "",
+    val style: String = "",
+    val comment: String = "",
+    val language: String = "",
+    val format: String = "",
+    val isLossless: Boolean = false,
+    val isSingle: Boolean = false,
+    val isExplicit: Boolean = false,
+    val lyricsText: String = "",
+    val extractionStatus: ArtworkExtractionStatus = when {
+        hasArtwork -> ArtworkExtractionStatus.HAS_ART
+        artworkExtracted -> ArtworkExtractionStatus.NO_ART
+        else -> ArtworkExtractionStatus.FAILED
+    }
 )
 
 data class RestoredSongStateRecord(
@@ -112,6 +139,8 @@ interface MikaDao {
             removeSongsFromAllPlaylists(chunk)
             removeSongsFromSavedQueue(chunk)
             removeSongsFromPlayHistory(chunk)
+            deleteSongStatsByIds(chunk)
+            deleteSongTextFtsByIds(chunk)
             deleteSongsByIds(chunk)
         }
     }
@@ -289,8 +318,10 @@ interface MikaDao {
         clearSavedQueue()
         clearAllPlaylistRefs()
         clearAllPlaylists()
+        clearAllSmartPlaylists()
         clearAllTagOverrides()
         resetAllSongStates()
+        resetSongStatsUserState()
     }
 
     // Playlists
@@ -312,8 +343,11 @@ interface MikaDao {
     @Insert
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
 
-    @Query("UPDATE playlists SET name = :name WHERE id = :playlistId")
-    suspend fun renamePlaylist(playlistId: Long, name: String)
+    @Query("UPDATE playlists SET name = :name, updatedAt = :updatedAt WHERE id = :playlistId")
+    suspend fun renamePlaylist(playlistId: Long, name: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE playlists SET updatedAt = :timestamp WHERE id = :playlistId")
+    suspend fun touchPlaylistUpdatedAt(playlistId: Long, timestamp: Long = System.currentTimeMillis())
 
     @Query("UPDATE playlists SET lastPlayedAt = :timestamp WHERE id = :playlistId")
     suspend fun markPlaylistPlayed(playlistId: Long, timestamp: Long)
@@ -345,6 +379,7 @@ interface MikaDao {
         if (refs.isNotEmpty()) {
             insertPlaylistSongs(refs)
         }
+        touchPlaylistUpdatedAt(playlistId)
     }
 
     // Search History
@@ -472,7 +507,8 @@ interface MikaDao {
                 trackKey = newSong.trackKey.ifBlank { oldEntity.trackKey },
                 artworkExtracted = oldEntity.artworkExtracted || newSong.artworkExtracted,
                 hasArtwork = oldEntity.hasArtwork || newSong.hasArtwork,
-                extractedAt = maxOf(oldEntity.extractedAt, newSong.extractedAt)
+                extractedAt = maxOf(oldEntity.extractedAt, newSong.extractedAt),
+                customAccentArgb = if (oldEntity.customAccentArgb != 0L) oldEntity.customAccentArgb else newSong.customAccentArgb
             )
         } else {
             newSong
@@ -484,15 +520,29 @@ interface MikaDao {
         updatePlayHistorySongId(oldSongId, merged.id)
         updateTagOverrideSongId(oldSongId, merged.id)
         deleteTagOverrideForSong(oldSongId)
+        val oldStats = getSongStatsById(oldSongId)
+        if (oldStats != null) {
+            upsertSongStats(oldStats.copy(songId = merged.id))
+            upsertSongTextFtsRow(
+                songId = merged.id,
+                lyricsText = oldStats.lyricsText,
+                moodsText = oldStats.moodsText.ifBlank { merged.mood }
+            )
+            deleteSongStatsByIds(listOf(oldSongId))
+            deleteSongTextFtsByIds(listOf(oldSongId))
+        }
         deleteSongsByIds(listOf(oldSongId))
     }
 
     // Per-Track Persistent Cache & Extraction
-    @Query("SELECT * FROM songs WHERE artworkExtracted = 0 AND isTrashed = 0 ORDER BY dateAddedSec DESC LIMIT :limit")
+    @Query("SELECT * FROM songs WHERE artworkExtracted = 0 AND artworkFailCount < 3 AND isTrashed = 0 ORDER BY dateAddedSec DESC LIMIT :limit")
     suspend fun getTracksNeedingExtraction(limit: Int = 50): List<SongEntity>
 
-    @Query("SELECT COUNT(*) FROM songs WHERE artworkExtracted = 0 AND isTrashed = 0")
+    @Query("SELECT COUNT(*) FROM songs WHERE artworkExtracted = 0 AND artworkFailCount < 3 AND isTrashed = 0")
     suspend fun countTracksNeedingExtraction(): Int
+
+    @Query("SELECT trackKey FROM songs WHERE trackKey != ''")
+    suspend fun getAllValidTrackKeys(): List<String>
 
     @Query("SELECT id, trackKey, filePath, contentUri FROM songs WHERE id IN (:ids)")
     suspend fun getTrackKeyRecordsByIds(ids: List<Long>): List<TrackKeyRecord>
@@ -507,7 +557,8 @@ interface MikaDao {
             "hasArtwork = :hasArtwork, " +
             "hasLyrics = CASE WHEN :hasLyrics = 1 THEN 1 ELSE hasLyrics END, " +
             "artworkExtracted = :artworkExtracted, " +
-            "extractedAt = :extractedAt " +
+            "extractedAt = :extractedAt, " +
+            "artworkFailCount = CASE WHEN :incrementFailCount = 1 THEN artworkFailCount + 1 ELSE 0 END " +
             "WHERE id = :songId"
     )
     suspend fun updateTrackExtractionMetadata(
@@ -521,12 +572,16 @@ interface MikaDao {
         hasArtwork: Boolean,
         artworkExtracted: Boolean,
         extractedAt: Long,
-        hasLyrics: Boolean = false
+        hasLyrics: Boolean = false,
+        incrementFailCount: Boolean = false
     )
 
     @Transaction
     suspend fun applyExtractionBatch(updates: List<TrackExtractionResult>) {
         for (u in updates) {
+            val isFailed = u.extractionStatus == ArtworkExtractionStatus.FAILED
+            val effectiveHasArtwork = u.extractionStatus == ArtworkExtractionStatus.HAS_ART
+            val effectiveExtracted = !isFailed
             updateTrackExtractionMetadata(
                 songId = u.songId,
                 trackKey = u.trackKey,
@@ -535,15 +590,88 @@ interface MikaDao {
                 genre = u.genre,
                 year = u.year,
                 trackNumber = u.trackNumber,
-                hasArtwork = u.hasArtwork,
-                artworkExtracted = u.artworkExtracted,
+                hasArtwork = effectiveHasArtwork,
+                artworkExtracted = effectiveExtracted,
                 extractedAt = u.extractedAt,
-                hasLyrics = u.hasLyrics
+                hasLyrics = u.hasLyrics,
+                incrementFailCount = isFailed
             )
+            val existingStats = getSongStatsById(u.songId)
+            if (existingStats != null) {
+                val nextLyrics = u.lyricsText.ifBlank { existingStats.lyricsText }
+                upsertSongStats(
+                    existingStats.copy(
+                        sampleRate = if (u.sampleRate > 0) u.sampleRate else existingStats.sampleRate,
+                        bitDepth = if (u.bitDepth > 0) u.bitDepth else existingStats.bitDepth,
+                        trackTotal = if (u.trackTotal > 0) u.trackTotal else existingStats.trackTotal,
+                        discNumber = if (u.discNumber > 0) u.discNumber else existingStats.discNumber,
+                        discTotal = if (u.discTotal > 0) u.discTotal else existingStats.discTotal,
+                        composer = u.composer.ifBlank { existingStats.composer },
+                        style = u.style.ifBlank { existingStats.style },
+                        comment = u.comment.ifBlank { existingStats.comment },
+                        language = u.language.ifBlank { existingStats.language },
+                        format = u.format.ifBlank { existingStats.format },
+                        isLossless = u.isLossless || existingStats.isLossless,
+                        isSingle = u.isSingle || existingStats.isSingle || (u.trackTotal == 1),
+                        isExplicit = u.isExplicit || existingStats.isExplicit,
+                        lyricsText = nextLyrics
+                    )
+                )
+                if (nextLyrics.isNotBlank() || existingStats.moodsText.isNotBlank()) {
+                    upsertSongTextFtsRow(
+                        songId = u.songId,
+                        lyricsText = nextLyrics,
+                        moodsText = existingStats.moodsText
+                    )
+                }
+            } else {
+                val song = getSongById(u.songId)
+                val fileName = song?.filePath?.substringAfterLast('/')?.substringAfterLast('\\').orEmpty()
+                val fileExt = fileName.substringAfterLast('.', "").lowercase()
+                val fileNameNoExt = if (fileExt.isNotEmpty() && fileName.length > fileExt.length + 1) {
+                    fileName.dropLast(fileExt.length + 1)
+                } else {
+                    fileName
+                }
+                val newStats = SongStatsEntity(
+                    songId = u.songId,
+                    totalListens = song?.playCount ?: 0,
+                    firstPlayedAt = song?.lastPlayedAt ?: 0L,
+                    lastPlayedAt = song?.lastPlayedAt ?: 0L,
+                    favouritedAt = if (song?.isFavorite == true) (song.dateAddedSec * 1000L) else 0L,
+                    playedPercentage = if (song != null && song.durationMs > 0 && song.lastPlaybackPositionMs > 0) {
+                        ((song.lastPlaybackPositionMs * 100.0) / song.durationMs).coerceIn(0.0, 100.0)
+                    } else 0.0,
+                    sampleRate = u.sampleRate,
+                    bitDepth = u.bitDepth,
+                    trackTotal = u.trackTotal,
+                    discNumber = u.discNumber,
+                    discTotal = u.discTotal,
+                    composer = u.composer,
+                    style = u.style,
+                    comment = u.comment,
+                    language = u.language,
+                    format = u.format,
+                    fileName = fileName,
+                    fileNameNoExt = fileNameNoExt,
+                    fileExtension = fileExt,
+                    isLossless = u.isLossless,
+                    isSingle = u.isSingle || (u.trackTotal == 1),
+                    isExplicit = u.isExplicit,
+                    lyricsText = u.lyricsText,
+                    moodsText = song?.mood.orEmpty()
+                )
+                upsertSongStats(newStats)
+                upsertSongTextFtsRow(
+                    songId = u.songId,
+                    lyricsText = newStats.lyricsText,
+                    moodsText = newStats.moodsText
+                )
+            }
         }
     }
 
-    @Query("UPDATE songs SET hasArtwork = 0, artworkExtracted = 0, extractedAt = 0")
+    @Query("UPDATE songs SET hasArtwork = 0, artworkExtracted = 0, extractedAt = 0, artworkFailCount = 0")
     suspend fun resetArtworkExtractionFlags()
 
     @Query(
@@ -564,6 +692,9 @@ interface MikaDao {
 
     @Query("SELECT * FROM videos")
     suspend fun getAllVideosOnce(): List<VideoEntity>
+
+    @Query("SELECT COUNT(*) FROM videos")
+    suspend fun getVideoCount(): Int
 
     @Query("SELECT * FROM videos WHERE contentUri = :contentUri LIMIT 1")
     suspend fun getVideoByUri(contentUri: String): VideoEntity?
@@ -662,6 +793,175 @@ interface MikaDao {
             deleteVideosByUris(listOf(oldUri))
         }
     }
-}
 
+    // Smart Playlists, Song Stats & FTS4
+    @Query("SELECT * FROM smart_playlists ORDER BY createdAt DESC")
+    fun observeSmartPlaylists(): Flow<List<SmartPlaylistEntity>>
+
+    @Query("SELECT * FROM smart_playlists ORDER BY createdAt DESC")
+    suspend fun getSmartPlaylistsOnce(): List<SmartPlaylistEntity>
+
+    @Query("SELECT * FROM smart_playlists WHERE id = :id LIMIT 1")
+    suspend fun getSmartPlaylistById(id: String): SmartPlaylistEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSmartPlaylist(playlist: SmartPlaylistEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSmartPlaylists(playlists: List<SmartPlaylistEntity>)
+
+    @Query("DELETE FROM smart_playlists WHERE id = :id")
+    suspend fun deleteSmartPlaylist(id: String)
+
+    @Query("UPDATE smart_playlists SET lastPlayedAt = :timestamp WHERE id = :id")
+    suspend fun markSmartPlaylistPlayed(id: String, timestamp: Long)
+
+    @Query("DELETE FROM smart_playlists")
+    suspend fun clearAllSmartPlaylists()
+
+    @RawQuery(
+        observedEntities = [
+            SongEntity::class,
+            SongStatsEntity::class,
+            SongTextFtsEntity::class,
+            PlayHistoryEntity::class,
+            PlaylistSongCrossRef::class,
+            TrackTagOverrideEntity::class
+        ]
+    )
+    fun observeSongsByRawQuery(query: SupportSQLiteQuery): Flow<List<SongEntity>>
+
+    @RawQuery(
+        observedEntities = [
+            SongEntity::class,
+            SongStatsEntity::class,
+            SongTextFtsEntity::class,
+            PlayHistoryEntity::class,
+            PlaylistSongCrossRef::class,
+            TrackTagOverrideEntity::class
+        ]
+    )
+    fun observeCountByRawQuery(query: SupportSQLiteQuery): Flow<Int>
+
+    @RawQuery
+    suspend fun getSongsByRawQueryOnce(query: SupportSQLiteQuery): List<SongEntity>
+
+    @RawQuery
+    suspend fun getCountByRawQueryOnce(query: SupportSQLiteQuery): Int
+
+    @Query("SELECT * FROM song_stats WHERE songId = :songId LIMIT 1")
+    suspend fun getSongStatsById(songId: Long): SongStatsEntity?
+
+    @Query("SELECT * FROM song_stats")
+    suspend fun getAllSongStatsOnce(): List<SongStatsEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSongStats(stats: SongStatsEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSongStatsList(stats: List<SongStatsEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSongStatsIgnoreList(stats: List<SongStatsEntity>)
+
+    @Query("DELETE FROM song_stats WHERE songId IN (:ids)")
+    suspend fun deleteSongStatsByIds(ids: List<Long>)
+
+    @Query("DELETE FROM song_text_fts WHERE rowid IN (:ids)")
+    suspend fun deleteSongTextFtsByIds(ids: List<Long>)
+
+    @Query(
+        "INSERT OR REPLACE INTO song_text_fts(rowid, lyricsText, moodsText) VALUES (:songId, :lyricsText, :moodsText)"
+    )
+    suspend fun upsertSongTextFtsRow(songId: Long, lyricsText: String, moodsText: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSongTextFtsList(entries: List<SongTextFtsEntity>)
+
+    @Query(
+        "UPDATE song_stats SET " +
+            "totalListens = totalListens + 1, " +
+            "firstPlayedAt = CASE WHEN firstPlayedAt = 0 THEN :timestamp ELSE firstPlayedAt END, " +
+            "lastPlayedAt = :timestamp " +
+            "WHERE songId = :songId"
+    )
+    suspend fun updateStatsOnPlay(songId: Long, timestamp: Long)
+
+    @Query("UPDATE song_stats SET favouritedAt = :favouritedAt WHERE songId = :songId")
+    suspend fun updateStatsOnFavorite(songId: Long, favouritedAt: Long)
+
+    @Query("UPDATE song_stats SET favouritedAt = :favouritedAt WHERE songId IN (:songIds)")
+    suspend fun updateStatsOnFavoriteBulk(songIds: List<Long>, favouritedAt: Long)
+
+    @Query("UPDATE song_stats SET playedPercentage = :playedPercentage WHERE songId = :songId")
+    suspend fun updateStatsPlayedPercentage(songId: Long, playedPercentage: Double)
+
+    @Query("UPDATE song_stats SET moodsText = :moodsText WHERE songId = :songId")
+    suspend fun updateStatsMood(songId: Long, moodsText: String)
+
+    @Query("UPDATE song_stats SET moodsText = :moodsText WHERE songId IN (:songIds)")
+    suspend fun updateStatsMoodBulk(songIds: List<Long>, moodsText: String)
+
+    @Query("UPDATE song_stats SET lyricsText = :lyricsText WHERE songId = :songId")
+    suspend fun updateStatsLyrics(songId: Long, lyricsText: String)
+
+    @Query(
+        "UPDATE song_stats SET fileName = :fileName, fileNameNoExt = :fileNameNoExt, fileExtension = :fileExtension WHERE songId = :songId"
+    )
+    suspend fun updateStatsFileInfo(
+        songId: Long,
+        fileName: String,
+        fileNameNoExt: String,
+        fileExtension: String
+    )
+
+    @Query("UPDATE song_stats SET totalListens = 0, firstPlayedAt = 0, lastPlayedAt = 0, favouritedAt = 0, playedPercentage = 0.0, moodsText = ''")
+    suspend fun resetSongStatsUserState()
+
+    // Per-song Clear / Re-index / Color Palette / Auto-purge support
+    @Query("DELETE FROM play_history WHERE songId = :songId")
+    suspend fun deletePlayHistoryForSong(songId: Long)
+
+    @Query("UPDATE songs SET lastPlayedAt = 0 WHERE id = :songId")
+    suspend fun clearSongLastPlayedAt(songId: Long)
+
+    @Query("UPDATE songs SET playCount = 0 WHERE id = :songId")
+    suspend fun clearSongPlayCount(songId: Long)
+
+    @Query("UPDATE song_stats SET firstPlayedAt = 0, lastPlayedAt = 0 WHERE songId = :songId")
+    suspend fun clearSongStatsHistory(songId: Long)
+
+    @Query("UPDATE song_stats SET totalListens = 0 WHERE songId = :songId")
+    suspend fun clearSongStatsListenCount(songId: Long)
+
+    @Query("UPDATE songs SET hasArtwork = 0, artworkExtracted = 0, extractedAt = 0, artworkFailCount = 0 WHERE id = :songId")
+    suspend fun resetArtworkExtractionFlagsForSong(songId: Long)
+
+    @Query("UPDATE songs SET customAccentArgb = :argb WHERE id = :songId")
+    suspend fun setSongCustomAccentArgb(songId: Long, argb: Long)
+
+    @Query("SELECT * FROM songs WHERE isTrashed = 1 AND trashedAt > 0 AND trashedAt <= :cutoffMs")
+    suspend fun getExpiredTrashedSongs(cutoffMs: Long): List<SongEntity>
+
+    @Query(
+        "UPDATE songs SET title = :title, artist = :artist, album = :album, genre = :genre, " +
+            "year = :year, trackNumber = :trackNumber, albumArtist = :albumArtist, " +
+            "bitrate = :bitrate, durationMs = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END, " +
+            "hasLyrics = CASE WHEN :hasLyrics = 1 THEN 1 ELSE hasLyrics END " +
+            "WHERE id = :songId"
+    )
+    suspend fun updateReindexedSongMetadata(
+        songId: Long,
+        title: String,
+        artist: String,
+        album: String,
+        genre: String,
+        year: Int,
+        trackNumber: Int,
+        albumArtist: String,
+        bitrate: Int,
+        durationMs: Long,
+        hasLyrics: Boolean
+    )
+}
 

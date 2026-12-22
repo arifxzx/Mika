@@ -3,6 +3,7 @@ package dev.sagor.mika.media
 import android.content.Context
 import android.net.Uri
 import android.util.LruCache
+import dev.sagor.mika.cache.CacheStorage
 import dev.sagor.mika.cache.MikaPersistentCache
 import dev.sagor.mika.cache.MikaPersistentCache.CacheCategory
 import dev.sagor.mika.model.LyricLine
@@ -37,16 +38,24 @@ object LyricsParser {
         "LYRIC"
     )
 
-    private const val CUSTOM_LYRICS_DIR = "lyrics"
     private const val CACHE_KEY_PREFIX = "lyr_v2_"
 
     private data class CachedLyricsResult(val data: LyricsData?)
     private val lyricsMemoryCache = LruCache<String, CachedLyricsResult>(64)
 
     fun resolveCustomLyricsFile(context: Context, songId: Long): File {
-        val dir = File(context.filesDir, CUSTOM_LYRICS_DIR)
-        if (!dir.exists()) dir.mkdirs()
-        return File(dir, "$songId.lrc")
+        return File(CacheStorage.customLyricsDir(context), "$songId.lrc")
+    }
+
+    private fun resolveExistingCustomLyricsFile(context: Context, songId: Long): File? {
+        val unified = resolveCustomLyricsFile(context, songId)
+        if (unified.exists() && unified.canRead()) return unified
+        val appContext = context.applicationContext ?: context
+        listOf("custom_lyrics", "lyrics").forEach { legacyDir ->
+            val candidate = File(File(appContext.filesDir, legacyDir), "$songId.lrc")
+            if (candidate.exists() && candidate.canRead()) return candidate
+        }
+        return null
     }
 
     fun hasSidecarLrc(filePath: String): Boolean {
@@ -151,9 +160,30 @@ object LyricsParser {
         }
     }
 
+    suspend fun loadRawLyricsText(context: Context, song: Song): String = withContext(Dispatchers.IO) {
+        val customFile = resolveExistingCustomLyricsFile(context, song.id)
+        if (customFile != null) {
+            val customContent = runCatching { decodeSmartTextBytes(customFile.readBytes()) }.getOrNull()
+            if (!customContent.isNullOrBlank()) return@withContext customContent
+        }
+        val lrcFile = resolveLrcFile(song.filePath)
+        if (lrcFile != null) {
+            val sidecar = runCatching { decodeSmartTextBytes(lrcFile.readBytes()) }.getOrNull()
+            if (!sidecar.isNullOrBlank()) return@withContext sidecar
+        }
+        val safLrc = readSafSiblingLrc(context, song)
+        if (!safLrc.isNullOrBlank()) return@withContext safLrc
+        val embedded = extractEmbeddedLyrics(context, song)
+        if (!embedded.isNullOrBlank()) return@withContext embedded
+        val parsed = loadLyrics(context, song) ?: return@withContext ""
+        parsed.lines.joinToString("\n") { line ->
+            if (parsed.isSynced) "${formatLrcTimestamp(line.timestampMs)}${line.text}" else line.text
+        }
+    }
+
     private fun loadCustomLyrics(context: Context, song: Song): LyricsData? {
-        val customFile = File(File(context.filesDir, CUSTOM_LYRICS_DIR), "${song.id}.lrc")
-        if (customFile.exists() && customFile.canRead()) {
+        val customFile = resolveExistingCustomLyricsFile(context, song.id)
+        if (customFile != null) {
             val customKey = "custom_${song.id}_${customFile.lastModified()}"
             lyricsMemoryCache.get(customKey)?.let { return it.data }
             val customContent = runCatching { decodeSmartTextBytes(customFile.readBytes()) }.getOrNull()
@@ -298,8 +328,14 @@ object LyricsParser {
 
     suspend fun deleteCustomLyrics(context: Context, songId: Long): Boolean = withContext(Dispatchers.IO) {
         evictMemoryLyricsForSong(songId)
-        val target = File(File(context.filesDir, CUSTOM_LYRICS_DIR), "${songId}.lrc")
-        if (target.exists()) target.delete() else false
+        val target = resolveCustomLyricsFile(context, songId)
+        var deleted = if (target.exists()) target.delete() else false
+        val appContext = context.applicationContext ?: context
+        listOf("custom_lyrics", "lyrics").forEach { legacyDir ->
+            val legacyFile = File(File(appContext.filesDir, legacyDir), "$songId.lrc")
+            if (legacyFile.exists() && legacyFile.delete()) deleted = true
+        }
+        deleted
     }
 
     suspend fun loadFromUri(context: Context, uri: Uri): Pair<String, LyricsData>? = withContext(Dispatchers.IO) {

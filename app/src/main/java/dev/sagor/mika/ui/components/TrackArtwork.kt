@@ -39,14 +39,13 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Size
-import dev.sagor.mika.cache.PerTrackArtworkCache
 import dev.sagor.mika.media.ArtworkManager
-import dev.sagor.mika.media.VideoScanner
 import dev.sagor.mika.media.toArtworkRequest
 import dev.sagor.mika.model.Song
 import dev.sagor.mika.model.isVideoTrack
 import dev.sagor.mika.ui.icons.MikaIcons
 import dev.sagor.mika.ui.theme.LocalMikaActualArtworkInLists
+import dev.sagor.mika.ui.theme.LocalMikaGroupArtworkByAlbum
 import dev.sagor.mika.ui.theme.rememberIsAppForeground
 
 @Composable
@@ -86,15 +85,17 @@ fun TrackArtwork(
 ) {
     val context = LocalContext.current
     val actualArtworkInLists = LocalMikaActualArtworkInLists.current
+    val groupArtworkByAlbum = LocalMikaGroupArtworkByAlbum.current
     val resolvedTrackKey = remember(song?.id, song?.filePath, song?.contentUri, song?.trackKey) {
         song?.resolvedTrackKey().orEmpty()
     }
-    val safeDim = bitmapSizePx.coerceIn(64, 720)
-    val useThumb = safeDim <= 240
+    val safeDim = bitmapSizePx.coerceIn(64, dev.sagor.mika.cache.PerTrackArtworkCache.FULL_MAX_DIM_PX)
+    val useThumb = safeDim <= dev.sagor.mika.cache.PerTrackArtworkCache.THUMB_BUCKET_THRESHOLD_PX
     val shouldGroupByAlbum = song != null &&
         useThumb &&
         !song.isVideoTrack() &&
         song.albumId > 0L &&
+        groupArtworkByAlbum &&
         !actualArtworkInLists
     val effectiveAlbumId = if (shouldGroupByAlbum) (song?.albumId ?: -1L) else -1L
     val isExtractedEmpty = song != null && song.artworkExtracted && !song.hasArtwork && !shouldGroupByAlbum
@@ -104,6 +105,7 @@ fun TrackArtwork(
         song?.tagRevision,
         preserveAspectRatio,
         actualArtworkInLists,
+        groupArtworkByAlbum,
         shouldGroupByAlbum
     ) {
         mutableStateOf(false)
@@ -133,52 +135,17 @@ fun TrackArtwork(
                 shouldGroupByAlbum,
                 song.dateModifiedSec,
                 song.tagRevision,
-                song.artworkExtracted,
-                song.hasArtwork,
                 actualArtworkInLists,
                 crossfade,
-                targetDim,
-                useThumb
+                targetDim
             ) {
-                val cachedFile = when {
-                    song.isVideoTrack() -> VideoScanner.getValidCachedThumbnailFile(context, song.contentUri)
-                    shouldGroupByAlbum -> ArtworkManager.getCachedFileForAlbum(context, song.albumId)
-                        .takeIf { it.exists() && it.length() > 0L }
-                    song.artworkExtracted && song.hasArtwork && resolvedTrackKey.isNotBlank() -> {
-                        if (useThumb) {
-                            PerTrackArtworkCache.thumbArtworkFileIfExists(context, resolvedTrackKey)
-                                ?: PerTrackArtworkCache.fullArtworkFileIfExists(context, resolvedTrackKey)
-                        } else {
-                            PerTrackArtworkCache.fullArtworkFileIfExists(context, resolvedTrackKey)
-                                ?: PerTrackArtworkCache.thumbArtworkFileIfExists(context, resolvedTrackKey)
-                        }
-                    }
-                    else -> null
-                }
-                if (cachedFile != null) {
-                    val cacheKey = if (shouldGroupByAlbum) {
-                        "alb_${song.albumId}_${song.tagRevision}_$targetDim"
-                    } else {
-                        "webp_${resolvedTrackKey}_${song.dateModifiedSec}_${song.tagRevision}_$targetDim"
-                    }
-                    ImageRequest.Builder(context)
-                        .data(cachedFile)
-                        .allowHardware(false)
-                        .memoryCacheKey(cacheKey)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.DISABLED)
-                        .size(Size(targetDim, targetDim))
-                        .crossfade(crossfade)
-                        .build()
-                } else {
-                    ImageRequest.Builder(context)
-                        .data(song.toArtworkRequest(groupByAlbum = shouldGroupByAlbum))
-                        .allowHardware(false)
-                        .diskCachePolicy(if (song.isVideoTrack()) CachePolicy.DISABLED else CachePolicy.ENABLED)
-                        .size(Size(targetDim, targetDim))
-                        .crossfade(crossfade)
-                        .build()
-                }
+                ArtworkManager.buildSongArtworkRequest(
+                    context = context,
+                    song = song,
+                    targetDim = targetDim,
+                    groupByAlbum = shouldGroupByAlbum,
+                    crossfade = crossfade
+                )
             }
             AsyncImage(
                 model = imageRequest,

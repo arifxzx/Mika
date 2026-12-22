@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -23,7 +22,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +53,9 @@ import dev.sagor.mika.model.LibraryStats
 import dev.sagor.mika.ui.components.MikaScreenHeader
 import dev.sagor.mika.ui.components.MikaTooltipIconButton
 import dev.sagor.mika.ui.icons.MikaIcons
+import dev.sagor.mika.ui.screens.settings.components.SettingsDropdownOption
+import dev.sagor.mika.ui.screens.settings.components.SettingsDropdownRow
+import dev.sagor.mika.ui.theme.LocalMikaMiniPlayerBottomInset
 import dev.sagor.mika.ui.theme.mikaScaledIcon
 import dev.sagor.mika.ui.viewmodel.PendingBackupPreview
 import dev.sagor.mika.util.Formatters
@@ -173,12 +174,13 @@ fun BackupScreen(
             )
         }
     ) { padding ->
+        val miniInset = LocalMikaMiniPlayerBottomInset.current
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .testTag("backup_screen"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp + miniInset),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (isBusy) {
@@ -196,7 +198,11 @@ fun BackupScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    ),
                     modifier = Modifier.testTag("backup_restore_main_card")
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -353,55 +359,41 @@ fun BackupScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    )
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = if (settings.autoBackupIntervalDays == 0) {
-                                        "Off · Automatic snapshots disabled"
-                                    } else {
-                                        val dayUnit = if (settings.autoBackupIntervalDays == 1) "day" else "days"
-                                        "Every ${settings.autoBackupIntervalDays} $dayUnit on launch"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = accent.copy(alpha = 0.14f)
-                            ) {
-                                Text(
-                                    text = autoBackupIntervals.firstOrNull { it.first == settings.autoBackupIntervalDays }?.second
-                                        ?: "${settings.autoBackupIntervalDays}d",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accent,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
+                        val subtitleText = if (settings.autoBackupIntervalDays == 0) {
+                            "Off · Automatic snapshots disabled"
+                        } else {
+                            val dayUnit = if (settings.autoBackupIntervalDays == 1) "day" else "days"
+                            "Every ${settings.autoBackupIntervalDays} $dayUnit on launch"
                         }
-
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(autoBackupIntervals, key = { it.first }) { (days, label) ->
-                                FilterChip(
-                                    selected = settings.autoBackupIntervalDays == days,
-                                    onClick = { onSetAutoBackupIntervalDays(days) },
-                                    label = { Text(label, fontWeight = FontWeight.Bold) },
-                                    modifier = Modifier.testTag("autobackup_interval_$days")
+                        val selectedLabel = autoBackupIntervals.firstOrNull { it.first == settings.autoBackupIntervalDays }?.second
+                            ?: "${settings.autoBackupIntervalDays}d"
+                        SettingsDropdownRow(
+                            title = "Auto Backup",
+                            subtitle = subtitleText,
+                            selectedValue = settings.autoBackupIntervalDays,
+                            options = autoBackupIntervals.map { (days, label) ->
+                                SettingsDropdownOption(
+                                    value = days,
+                                    label = label,
+                                    testTag = "autobackup_interval_$days"
                                 )
-                            }
-                        }
+                            },
+                            onSelect = onSetAutoBackupIntervalDays,
+                            selectedLabelOverride = selectedLabel,
+                            rowTestTag = "autobackup_interval_dropdown",
+                            popupTestTag = "autobackup_interval_popup",
+                            contentPadding = PaddingValues(vertical = 2.dp)
+                        )
 
                         if (settings.lastAutoBackupAtMs > 0L) {
                             Text(
@@ -429,7 +421,11 @@ fun BackupScreen(
                 item {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        )
                     ) {
                         Column(
                             modifier = Modifier
@@ -452,7 +448,11 @@ fun BackupScreen(
                 items(localBackups, key = { it.name }) { info ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        )
                     ) {
                         Row(
                             modifier = Modifier

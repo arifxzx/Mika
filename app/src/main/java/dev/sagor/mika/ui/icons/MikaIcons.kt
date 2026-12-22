@@ -36,6 +36,21 @@ object MikaIcons {
             }
         }.build()
 
+    private fun filledIcon(name: String, pathData: String): ImageVector =
+        ImageVector.Builder(
+            name = "IconsaxBold.$name",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            addPath(
+                pathData = addPathNodes(pathData),
+                fill = SolidColor(Color.Black),
+                pathFillType = PathFillType.NonZero
+            )
+        }.build()
+
     val Menu: ImageVector by lazy { brokenIcon("Menu", listOf("M14 4.5h7m-7 5h7m-18 5h18M9.5 8.43V5.57C9.5 4.45 9.05 4 7.92 4H5.07C3.95 4 3.5 4.45 3.5 5.57v2.85c0 1.13.45 1.58 1.57 1.58h2.85c1.13 0 1.58-.45 1.58-1.57m.55 11.07H21m-18 0h2.98")) }
     val HomeLinear: ImageVector by lazy { brokenIcon("HomeLinear", listOf("M22 10.5c0-1.21-.81-2.76-1.8-3.45l-6.18-4.33c-1.4-.98-3.65-.93-5 .12l-5.39 4.2C2.73 7.74 2 9.23 2 10.36v7.41c0 2.32 1.89 4.22 4.21 4.22h11.58c2.32 0 4.21-1.9 4.21-4.21v-3.1m-10 3.31v-3")) }
     val Search: ImageVector by lazy { brokenIcon("Search", listOf("M11.5 2c5.25 0 9.5 4.25 9.5 9.5S16.75 21 11.5 21 2 16.75 2 11.5c0-3.7 2.11-6.9 5.2-8.47M22 22l-2-2")) }
@@ -193,13 +208,9 @@ object MikaIcons {
     val Sound: ImageVector by lazy { brokenIcon("Sound", listOf("M3 8.25v7.5m4.5-10v12.5M12 9.96v10.79m0-17.5v2.72m4.5-.22v12.5m4.5-10v7.5")) }
 
     val HeartBold: ImageVector by lazy {
-        brokenIcon(
+        filledIcon(
             "HeartBold",
-            listOf(
-                "M20.59 4.97c.88.99 1.41 2.29 1.41 3.72 0 7-6.48 11.13-9.38 12.13-.34.12-.9.12-1.24 0C8.48 19.82 2 15.69 2 8.69 2 5.6 4.49 3.1 7.56 3.1c1.82 0 3.43.88 4.44 2.24a5.53 5.53 0 0 1 4.44-2.24",
-                "M6.2 8.9c0-1.45.95-2.65 2.2-3.05"
-            ),
-            strokeWidth = 2.35f
+            "M12.62 20.81C12.28 20.93 11.72 20.93 11.38 20.81C8.48 19.82 2 15.69 2 8.69C2 5.6 4.49 3.1 7.56 3.1C9.38 3.1 10.99 3.98 12 5.34C13.01 3.98 14.63 3.1 16.44 3.1C19.51 3.1 22 5.6 22 8.69C22 15.69 15.52 19.82 12.62 20.81Z"
         )
     }
 
@@ -350,10 +361,8 @@ object MikaIcons {
     val Mood: ImageVector by lazy {
         brokenIcon(
             "Mood",
-            listOf(
-                "M2 12.96V15c0 5 2 7 7 7h6c5 0 7-2 7-7V9c0-5-2-7-7-7H9C4 2 2 4 2 9",
-                "M15.5 9.75a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3m-7 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3m-.1 3.55h7.2c.5 0 .9.4.9.9 0 2.49-2.01 4.5-4.5 4.5s-4.5-2.01-4.5-4.5c0-.5.4-.9.9-.9"
-            )
+            listOf("M20.1 8.61c2.04.34 2.52 1.82 1.05 3.28l-2.48 2.48c-.42.42-.65 1.23-.52 1.81l.71 3.07c.56 2.43-.73 3.37-2.88 2.1l-2.99-1.77c-.54-.32-1.43-.32-1.98 0l-2.99 1.77c-2.14 1.27-3.44.32-2.88-2.1l.71-3.07c.13-.58-.1-1.39-.52-1.81l-2.48-2.48c-1.46-1.46-.99-2.94 1.05-3.28l3.19-.53c.53-.09 1.17-.56 1.41-1.05l1.76-3.52c.95-1.91 2.51-1.91 3.47 0l1.76 3.52c.1.21.28.42.49.59"),
+            strokeWidth = 1.5f
         )
     }
 
@@ -555,6 +564,462 @@ object MikaIcons {
                 "M2 12.98V15c0 4.5 1.5 6 6 6h8c4.5 0 6-1.5 6-6V9c0-4.5-1.5-6-6-6H8C3.5 3 2 4.5 2 9",
                 "M8.5 10.5 12 14l3.5-3.5",
                 "M7.5 16.5h9"
+            )
+        )
+    }
+
+    val Youtube: ImageVector by lazy {
+        brokenIcon(
+            "Youtube",
+            listOf(
+                "M2 12.95V15c0 5 2 7 7 7h6c5 0 7-2 7-7V9c0-5-2-7-7-7H9C4 2 2 4 2 9",
+                "M12.1 15.21c-1.65.95-3 .17-3-1.73v-2.96c0-1.91 1.35-2.68 3-1.73l1.28.74 1.28.74c1.65.95 1.65 2.51 0 3.46"
+            )
+        )
+    }
+
+    val YoutubeBold: ImageVector by lazy {
+        brokenIcon(
+            "YoutubeBold",
+            listOf(
+                "M2 12.95V15c0 5 2 7 7 7h6c5 0 7-2 7-7V9c0-5-2-7-7-7H9C4 2 2 4 2 9",
+                "M12.1 15.21c-1.65.95-3 .17-3-1.73v-2.96c0-1.91 1.35-2.68 3-1.73l1.28.74 1.28.74c1.65.95 1.65 2.51 0 3.46"
+            ),
+            strokeWidth = 2.35f
+        )
+    }
+
+    val NotificationBell: ImageVector by lazy {
+        brokenIcon(
+            "NotificationBell",
+            listOf(
+                "M12.02 2.91c-3.31 0-6 2.69-6 6v2.89c0 .61-.26 1.54-.57 2.06L4.3 15.77c-.71 1.18-.22 2.49 1.08 2.93 4.31 1.44 8.96 1.44 13.27 0 1.21-.4 1.74-1.83 1.08-2.93l-1.15-1.91c-.3-.52-.56-1.45-.56-2.06V8.91c0-3.3-2.7-6-6-6Z",
+                "M13.87 3.2c-.31-.09-.63-.16-.96-.2-.96-.12-1.88-.05-2.74.2.29-.7 1.01-1.2 1.85-1.2.84 0 1.56.5 1.85 1.2Z",
+                "M15.02 19.06c0 1.65-1.35 3-3 3-.82 0-1.58-.34-2.12-.88-.54-.54-.88-1.3-.88-2.12"
+            )
+        )
+    }
+
+    val Advanced: ImageVector by lazy {
+        brokenIcon(
+            "Advanced",
+            listOf(
+                "M22 6.5h-6",
+                "M6 6.5H2",
+                "M10 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z",
+                "M22 17.5h-4",
+                "M8 17.5H2",
+                "M14 21a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"
+            )
+        )
+    }
+
+    val StopAfterTrack: ImageVector by lazy {
+        brokenIcon(
+            "StopAfterTrack",
+            listOf(
+                "M4 6c-1.25 1.67-2 3.75-2 6 0 5.52 4.48 10 10 10s10-4.48 10-10S17.52 2 12 2c-1.43 0-2.8.3-4.03.85",
+                "M10 9.5v5m4-5v5"
+            )
+        )
+    }
+
+    val PrevChapter: ImageVector by lazy {
+        brokenIcon(
+            "PrevChapter",
+            listOf(
+                "M2 12.99V15c0 5 2 7 7 7h6c5 0 7-2 7-7V9c0-5-2-7-7-7H9C4 2 2 4 2 9",
+                "m13.5 8.5-3.2 3.1c-.22.22-.22.58 0 .8l3.2 3.1"
+            )
+        )
+    }
+
+    val NextChapter: ImageVector by lazy {
+        brokenIcon(
+            "NextChapter",
+            listOf(
+                "M2 12.99V15c0 5 2 7 7 7h6c5 0 7-2 7-7V9c0-5-2-7-7-7H9C4 2 2 4 2 9",
+                "m10.5 8.5 3.2 3.1c.22.22.22.58 0 .8l-3.2 3.1"
+            )
+        )
+    }
+
+    val BookmarkAdd: ImageVector by lazy {
+        brokenIcon(
+            "BookmarkAdd",
+            listOf(
+                "M2 12.99V15c0 5 2 7 7 7h6c5 0 7-2 7-7V9c0-5-2-7-7-7H9C4 2 2 4 2 9",
+                "M8.5 2.1v8.9c0 .75.85 1.15 1.45.7l2.05-1.55 2.05 1.55c.6.45 1.45.05 1.45-.7V2.1"
+            )
+        )
+    }
+
+    val PlayLast: ImageVector by lazy {
+        brokenIcon(
+            "PlayLast",
+            listOf(
+                "M4 6c-1.25 1.67-2 3.75-2 6 0 5.52 4.48 10 10 10s10-4.48 10-10S17.52 2 12 2c-1.43 0-2.8.3-4.03.85",
+                "M9.2 14.3V9.7c0-1.15.82-1.62 1.82-1.05l3.85 2.28c1 .58 1 1.52 0 2.1l-3.85 2.28c-1 .57-1.82.1-1.82-1.01",
+                "M16.5 9v6"
+            )
+        )
+    }
+
+    val ArtworkImage: ImageVector by lazy {
+        brokenIcon(
+            "ArtworkImage",
+            listOf(
+                "M2 12.99V15c0 5 2 7 7 7h6c5 0 7-2 7-7V9c0-5-2-7-7-7H9C4 2 2 4 2 9",
+                "M9 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z",
+                "m2.67 18.95 4.93-3.31c.79-.53 1.93-.47 2.64.14l.33.29c.78.67 2.04.67 2.82 0l4.16-3.57c.78-.67 2.04-.67 2.82 0L22 13.9"
+            )
+        )
+    }
+
+    val Crop: ImageVector by lazy {
+        brokenIcon(
+            "Crop",
+            listOf(
+                "M9.98 5H5v4.98",
+                "M5 14.02V15c0 3 1 4 4 4h10",
+                "M14.02 19H19V9c0-3-1-4-4-4h-.98",
+                "M5 5V2m0 3H2m17 14v3m0-3h3"
+            )
+        )
+    }
+
+    val GalleryAdd: ImageVector by lazy {
+        brokenIcon(
+            "GalleryAdd",
+            listOf(
+                "M2 12.99V15c0 5 2 7 7 7h6c5 0 7-2 7-7v-5",
+                "M13 2H9C4 2 2 4 2 9",
+                "M9 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z",
+                "M18.5 2v6m0 0-2.1-2.1m2.1 2.1 2.1-2.1",
+                "m2.67 18.95 4.93-3.31c.79-.53 1.93-.47 2.64.14l.33.29c.78.67 2.04.67 2.82 0l4.16-3.57c.78-.67 2.04-.67 2.82 0L22 13.9"
+            )
+        )
+    }
+
+    val GalleryRemove: ImageVector by lazy {
+        brokenIcon(
+            "GalleryRemove",
+            listOf(
+                "M2 12.99V15c0 5 2 7 7 7h6c5 0 7-2 7-7v-4",
+                "M12 2H9C4 2 2 4 2 9",
+                "M9 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z",
+                "m16.56 6.94 3.88-3.88m0 3.88-3.88-3.88",
+                "m2.67 18.95 4.93-3.31c.79-.53 1.93-.47 2.64.14l.33.29c.78.67 2.04.67 2.82 0l4.16-3.57c.78-.67 2.04-.67 2.82 0L22 13.9"
+            )
+        )
+    }
+
+    val CalendarTick: ImageVector by lazy {
+        brokenIcon(
+            "CalendarTick",
+            listOf(
+                "M8 2v3m8-3v3M3.5 9.09h17",
+                "M22 19a4 4 0 0 1-.58 2.06A3.97 3.97 0 0 1 18 23a3.905 3.905 0 0 1-2.63-1 3.98 3.98 0 0 1-1.37-3c0-2.21 1.79-4 4-4 1.2 0 2.27.53 3 1.36A4 4 0 0 1 22 19Z",
+                "m16.44 19 .99.99 2.13-1.97",
+                "M21 8.5v7.86c-.73-.83-1.8-1.36-3-1.36-2.21 0-4 1.79-4 4 0 1.2.53 2.27 1.36 3H8c-3.5 0-5-2-5-5V8.5c0-3 1.5-5 5-5h8c3.5 0 5 2 5 5Z",
+                "M11.995 13.7h.01M8.294 13.7h.01M8.294 16.7h.01"
+            )
+        )
+    }
+
+    val EditTwo: ImageVector by lazy {
+        brokenIcon(
+            "EditTwo",
+            listOf(
+                "m13.26 3.6-8.21 8.69c-.31.33-.61.98-.67 1.43l-.37 3.24c-.13 1.17.71 1.97 1.87 1.77l3.22-.55c.45-.08 1.08-.41 1.39-.75l8.21-8.69c1.42-1.5 2.06-3.21-.15-5.3-2.2-2.07-3.87-1.34-5.29.16Z",
+                "M11.89 5.05a6.126 6.126 0 0 0 5.45 5.15",
+                "M3 22h11m4 0h3"
+            )
+        )
+    }
+
+    val MaximizeSquare: ImageVector by lazy {
+        brokenIcon(
+            "MaximizeSquare",
+            listOf(
+                "M2 13.05V15c0 5 2 7 7 7h6c5 0 7-2 7-7V9c0-5-2-7-7-7H9C4 2 2 4 2 9",
+                "M18 6 6 18m12-8V6h-4m-8 8v4h4"
+            )
+        )
+    }
+
+    val MaximizeDiagonal: ImageVector by lazy {
+        brokenIcon(
+            "MaximizeDiagonal",
+            listOf(
+                "M21 9V3h-6M3 15v6h6",
+                "M21 3l-7.5 7.5M10.5 13.5 3 21"
+            )
+        )
+    }
+
+    val VerticalResize: ImageVector by lazy {
+        brokenIcon(
+            "VerticalResize",
+            listOf(
+                "M4 3.5h16M4 20.5h16",
+                "M12 7v10m-3-7 3-3 3 3m-6 4 3 3 3-3"
+            )
+        )
+    }
+
+    val Layers: ImageVector by lazy {
+        brokenIcon(
+            "Layers",
+            listOf(
+                "M12 3.2 3.6 7.8c-.5.28-.5.98 0 1.26L12 13.6l8.4-4.54c.5-.28.5-.98 0-1.26L12 3.2Z",
+                "m3.8 12.3 8.2 4.4 8.2-4.4",
+                "m5.4 16.4 6.6 3.6 6.6-3.6"
+            )
+        )
+    }
+
+    val BlurDrop: ImageVector by lazy {
+        brokenIcon(
+            "BlurDrop",
+            listOf(
+                "M12.61 2.21a.99.99 0 0 0-1.22 0C9.49 3.66 3.88 8.39 3.91 13.9c0 4.46 3.63 8.1 8.1 8.1s8.1-3.63 8.1-8.09c.01-5.43-5.61-10.24-7.5-11.7Z",
+                "M12 2.2v19.8m0-11 6.7-3.4m-6.7 7.9 7.8-4"
+            )
+        )
+    }
+
+    val LongPress: ImageVector by lazy {
+        brokenIcon(
+            "LongPress",
+            listOf(
+                "M12 2a10 10 0 1 0 10 10",
+                "M12 6a6 6 0 1 0 6 6",
+                "M12 10a2 2 0 1 0 2 2"
+            )
+        )
+    }
+
+    val BannerCard: ImageVector by lazy {
+        brokenIcon(
+            "BannerCard",
+            listOf(
+                "M2 12.61V15c0 4 2 6 6 6h8c4 0 6-2 6-6V9c0-4-2-6-6-6H8C4 3 2 5 2 9",
+                "M2.5 10h19",
+                "M6.5 15h3m3 0h5"
+            )
+        )
+    }
+
+    val GalleryCache: ImageVector by lazy {
+        brokenIcon(
+            "GalleryCache",
+            listOf(
+                "M2 12.5V15c0 4 1.8 5.8 5.5 6H10",
+                "M2 9c0-4 2-6 6-6h6c4 0 6 2 6 6v1.5",
+                "M8.5 9.5a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6Z",
+                "m3 17.8 4.2-2.8c.7-.47 1.7-.4 2.3.15l1.5 1.3",
+                "M15.2 21h3.6c1.4 0 2.2-.8 2.2-2.2v-3.6c0-1.4-.8-2.2-2.2-2.2h-3.6c-1.4 0-2.2.8-2.2 2.2v3.6c0 1.4.8 2.2 2.2 2.2Z",
+                "M17 11.2V13m0 8v1.8M11.2 17H13m8 0h1.8m-6.3-1.2 1.8 2.4"
+            )
+        )
+    }
+
+    val TrackTile: ImageVector by lazy {
+        brokenIcon(
+            "TrackTile",
+            listOf(
+                "M3 7.5C3 5 4.5 3.5 7 3.5h10c2.5 0 4 1.5 4 4v2c0 1.2-.5 2-1.3 2.6",
+                "M3 11.5v5c0 2.5 1.5 4 4 4h4",
+                "M7 8.5h10M7 13h4.5",
+                "M17.5 19.8a1.9 1.9 0 1 0 0-3.8 1.9 1.9 0 0 0 0 3.8Zm1.9-1.9v-5.2l2.1-.6"
+            )
+        )
+    }
+
+    val SmileRating: ImageVector by lazy {
+        brokenIcon(
+            "SmileRating",
+            listOf(
+                "M4.93 4.93A10 10 0 1 0 19.07 4.93",
+                "M8.5 13.8c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2"
+            )
+        )
+    }
+
+    val UndoBroken: ImageVector by lazy {
+        brokenIcon(
+            "UndoBroken",
+            listOf(
+                "M7.13 18.31h8c2.76 0 5-2.24 5-5s-2.24-5-5-5h-11",
+                "M6.43 10.81 3.87 8.25l2.56-2.56"
+            )
+        )
+    }
+
+    val RedoBroken: ImageVector by lazy {
+        brokenIcon(
+            "RedoBroken",
+            listOf(
+                "M16.87 18.31h-8c-2.76 0-5-2.24-5-5s2.24-5 5-5h11",
+                "M17.57 10.81l2.56-2.56-2.56-2.56"
+            )
+        )
+    }
+
+    val MinusCircle: ImageVector by lazy {
+        brokenIcon(
+            "MinusCircle",
+            listOf(
+                "M4 6c-1.25 1.67-2 3.75-2 6 0 5.52 4.48 10 10 10s10-4.48 10-10S17.52 2 12 2c-1.43 0-2.8.3-4.03.85",
+                "M8 12h8"
+            )
+        )
+    }
+
+    val EraserBroken: ImageVector by lazy {
+        brokenIcon(
+            "EraserBroken",
+            listOf(
+                "M9 22h12",
+                "M2.91 17.58l3.51 3.51c1.17 1.17 3.07 1.17 4.24 0L21.09 10.66c1.17-1.17 1.17-3.07 0-4.24L17.58 2.91c-1.17-1.17-3.07-1.17-4.24 0L8.83 7.42",
+                "M5.21 11.04 2.91 13.34",
+                "M7.12 9.13l7.75 7.75"
+            )
+        )
+    }
+
+    val TimerBroken: ImageVector by lazy {
+        brokenIcon(
+            "TimerBroken",
+            listOf(
+                "M9 2h6",
+                "M12 8v5",
+                "M19.86 9.37A8.72 8.72 0 0 1 20.75 13.25c0 4.83-3.92 8.75-8.75 8.75s-8.75-3.92-8.75-8.75 3.92-8.75 8.75-8.75c1.82 0 3.51.56 4.91 1.51"
+            )
+        )
+    }
+
+    val TextT: ImageVector by lazy {
+        brokenIcon(
+            "TextT",
+            listOf(
+                "M2.67 7.17V5.35c0-1.15.93-2.07 2.07-2.07h14.52c1.15 0 2.07.93 2.07 2.07v1.82",
+                "M12 20.72V4.11",
+                "M8.06 20.72h7.88"
+            )
+        )
+    }
+
+    val PlayCircleBroken: ImageVector by lazy {
+        brokenIcon(
+            "PlayCircleBroken",
+            listOf(
+                "M4 6c-1.25 1.67-2 3.75-2 6 0 5.52 4.48 10 10 10s10-4.48 10-10S17.52 2 12 2c-1.43 0-2.8.3-4.03.85",
+                "M9.5 12v-1.2c0-1.49 1.05-2.1 2.34-1.35l1.04.6 1.04.6c1.29.75 1.29 1.97 0 2.71l-1.04.6-1.04.6c-1.29.75-2.34.14-2.34-1.35V12Z"
+            )
+        )
+    }
+
+    val RewindBroken: ImageVector by lazy {
+        brokenIcon(
+            "RewindBroken",
+            listOf(
+                "M11.2 15.8c0 1.38-.97 1.94-2.16 1.25l-5.8-3.35c-1.19-.69-1.19-1.81 0-2.5l5.8-3.35c1.19-.69 2.16-.13 2.16 1.25v2.9",
+                "M20.8 15.8c0 1.38-.97 1.94-2.16 1.25l-5.8-3.35c-1.19-.69-1.19-1.81 0-2.5l5.8-3.35c1.19-.69 2.16-.13 2.16 1.25v2.9"
+            )
+        )
+    }
+
+    val FastForwardBroken: ImageVector by lazy {
+        brokenIcon(
+            "FastForwardBroken",
+            listOf(
+                "M3.2 8.2c0-1.38.97-1.94 2.16-1.25l5.8 3.35c1.19.69 1.19 1.81 0 2.5l-5.8 3.35c-1.19.69-2.16.13-2.16-1.25v-2.9",
+                "M12.8 8.2c0-1.38.97-1.94 2.16-1.25l5.8 3.35c1.19.69 1.19 1.81 0 2.5l-5.8 3.35c-1.19.69-2.16.13-2.16-1.25v-2.9"
+            )
+        )
+    }
+
+    val LyricsGrip: ImageVector by lazy {
+        brokenIcon(
+            "LyricsGrip",
+            listOf(
+                "M8.5 6h1.2M14.3 6h1.2",
+                "M8.5 12h1.2M14.3 12h1.2",
+                "M8.5 18h1.2M14.3 18h1.2"
+            )
+        )
+    }
+
+    val FileFormatBroken: ImageVector by lazy {
+        brokenIcon(
+            "FileFormatBroken",
+            listOf(
+                "M20.5 11.3V7.04c0-4.03-.94-5.04-4.72-5.04H8.22C4.44 2 3.5 3.01 3.5 7.04V16.96C3.5 20.99 4.44 22 8.22 22h7.56c3.78 0 4.72-1.01 4.72-5.04",
+                "M14.5 2v4.5c0 1.1.9 2 2 2H20"
+            )
+        )
+    }
+
+    val WaveSineBroken: ImageVector by lazy {
+        brokenIcon(
+            "WaveSineBroken",
+            listOf(
+                "M3 12c1.6-6.2 4.2-6.2 5.8 0s4.2 6.2 5.8 0c.65-2.5 1.4-4.1 2.2-4.6",
+                "M19.2 7.6c.7.6 1.3 2 1.8 4.4"
+            )
+        )
+    }
+
+    val BitDepthStairsBroken: ImageVector by lazy {
+        brokenIcon(
+            "BitDepthStairsBroken",
+            listOf(
+                "M3.5 19.5h4.5v-4.2h4.5v-4.2",
+                "M12.5 11.1H17V6.9h3.5",
+                "M3.5 19.5v-2"
+            )
+        )
+    }
+
+    val StereoChannelsBroken: ImageVector by lazy {
+        brokenIcon(
+            "StereoChannelsBroken",
+            listOf(
+                "M6.5 6.2c0-1.2.9-2.2 2-2.2s2 1 2 2.2v11.6c0 1.2-.9 2.2-2 2.2s-2-1-2-2.2V10",
+                "M13.5 6.2c0-1.2.9-2.2 2-2.2s2 1 2 2.2v5.4",
+                "M17.5 15.2v2.6c0 1.2-.9 2.2-2 2.2s-2-1-2-2.2V10"
+            )
+        )
+    }
+
+    val DiscSimpleBroken: ImageVector by lazy {
+        brokenIcon(
+            "DiscSimpleBroken",
+            listOf(
+                "M4.2 6.1C2.8 7.7 2 9.8 2 12c0 5.52 4.48 10 10 10s10-4.48 10-10S17.52 2 12 2c-1.58 0-3.07.37-4.4 1.02",
+                "M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4",
+                "M12 12.1h.01"
+            )
+        )
+    }
+
+    val SparkleBroken: ImageVector by lazy {
+        brokenIcon(
+            "SparkleBroken",
+            listOf(
+                "M12 2.6c.45 4.4 2.2 6.9 6.6 8.2.9.27.9 1.53 0 1.8-4.4 1.3-6.15 3.8-6.6 8.2-.09.9-1.41.9-1.5 0-.45-4.4-2.2-6.9-6.6-8.2-.9-.27-.9-1.53 0-1.8 2.8-.82 4.5-2.1 5.45-4.1"
+            )
+        )
+    }
+
+    val AspectFrameBroken: ImageVector by lazy {
+        brokenIcon(
+            "AspectFrameBroken",
+            listOf(
+                "M2 9c0-5 2-7 7-7h6c5 0 7 2 7 7v6c0 5-2 7-7 7H9c-5 0-7-2-7-7v-1.5",
+                "M7 10V7.5h2.5M17 14v2.5h-2.5"
             )
         )
     }

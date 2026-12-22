@@ -18,6 +18,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import dev.sagor.mika.model.Album
 import dev.sagor.mika.model.AppSettings
@@ -56,7 +57,6 @@ import dev.sagor.mika.ui.components.MiniPlayer
 import dev.sagor.mika.ui.icons.MikaIcons
 import dev.sagor.mika.ui.screens.AboutScreen
 import dev.sagor.mika.ui.screens.BackupScreen
-import dev.sagor.mika.ui.screens.EqualizerSheet
 import dev.sagor.mika.ui.screens.FoldersScreen
 import dev.sagor.mika.ui.screens.FullPlayerScreen
 import androidx.compose.foundation.layout.fillMaxSize
@@ -71,7 +71,7 @@ import dev.sagor.mika.ui.screens.PlayerSettingsScreen
 import dev.sagor.mika.ui.screens.PlaylistDetailScreen
 import dev.sagor.mika.ui.screens.QueueSheet
 import dev.sagor.mika.ui.screens.SearchScreen
-import dev.sagor.mika.ui.screens.SettingsScreen
+import dev.sagor.mika.ui.screens.settings.SettingsScreen
 import dev.sagor.mika.ui.screens.SleepTimerSheet
 import dev.sagor.mika.ui.screens.SpeedAndPitchSheet
 import dev.sagor.mika.ui.screens.TrashScreen
@@ -815,16 +815,6 @@ class CrashAndWidgetAuditRobolectricTest {
                     onDismiss = {},
                     allSongs = songs
                 )
-                EqualizerSheet(
-                    state = EqualizerState(),
-                    onToggleEnabled = {},
-                    onSelectPreset = {},
-                    onBandChange = { _, _ -> },
-                    onBassBoostChange = {},
-                    onVirtualizerChange = {},
-                    onReset = {},
-                    onDismiss = {}
-                )
                 SleepTimerSheet(
                     sleepTimerState = SleepTimerState(),
                     onStartTimer = { _, _ -> },
@@ -1027,7 +1017,7 @@ class CrashAndWidgetAuditRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("video_more_button").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("video_pip_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("video_pip_button").performScrollTo().assertIsDisplayed().performClick()
         assertTrue(pipClicked)
     }
 }

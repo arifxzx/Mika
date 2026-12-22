@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.WallpaperManager
 import android.content.Context
 import android.os.Build
+import android.view.WindowManager
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -40,12 +41,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.sagor.mika.model.AccentPalette
+import dev.sagor.mika.model.AppIconPreset
 import dev.sagor.mika.model.AppSettings
 import dev.sagor.mika.model.ArtworkGestureAction
 import dev.sagor.mika.model.GradientStyle
 import dev.sagor.mika.model.PlayingTrackHighlightStyle
 import dev.sagor.mika.model.Song
 import dev.sagor.mika.model.SongTileStyle
+import dev.sagor.mika.model.SubpageHeaderStyle
 import dev.sagor.mika.model.ThemeMode
 
 @Immutable
@@ -69,7 +72,9 @@ data class MikaExtendedColors(
     val applyColorOnPlayer: Boolean = true,
     val playerAccent: Color = accent,
     val playerAccentSecondary: Color = accentSecondary,
-    val cornerRadiusDp: Int = 16
+    val cornerRadiusDp: Int = 16,
+    val actionDialogSurface: Color = MikaCharcoalElevated,
+    val actionDialogBorder: Color = MikaOutlineDark
 ) {
     fun surfaceBrush(
         baseColor: Color = surfaceCard,
@@ -77,8 +82,11 @@ data class MikaExtendedColors(
         overrideEnd: Color? = null,
         alphaScale: Float = 1f
     ): Brush {
-        val s = (overrideStart ?: gradientStart)
-        val e = (overrideEnd ?: gradientEnd)
+        val rawS = overrideStart ?: gradientStart
+        val rawE = overrideEnd ?: gradientEnd
+        // Never allow translucent override colors to drag an opaque baseColor toward transparency.
+        val s = if (rawS.alpha < 1f && baseColor.alpha >= 1f) lerp(baseColor, rawS.copy(alpha = 1f), rawS.alpha) else rawS
+        val e = if (rawE.alpha < 1f && baseColor.alpha >= 1f) lerp(baseColor, rawE.copy(alpha = 1f), rawE.alpha) else rawE
         return when (gradientStyle) {
             GradientStyle.NONE -> Brush.linearGradient(listOf(baseColor, baseColor))
             GradientStyle.SUBTLE_LINEAR -> Brush.linearGradient(
@@ -123,13 +131,17 @@ val LocalMikaColors = compositionLocalOf {
         applyColorOnPlayer = true,
         playerAccent = Color(0xFF1E88FF),
         playerAccentSecondary = Color(0xFF38BDF8),
-        cornerRadiusDp = 16
+        cornerRadiusDp = 16,
+        actionDialogSurface = MikaCharcoalElevated,
+        actionDialogBorder = Color.White.copy(alpha = 0.16f)
     )
 }
 
 val LocalMikaIconScale = compositionLocalOf { 0.95f }
 
 val LocalMikaActualArtworkInLists = compositionLocalOf { false }
+
+val LocalMikaGroupArtworkByAlbum = compositionLocalOf { false }
 
 val LocalMikaActualArtworkRatio = compositionLocalOf { false }
 
@@ -152,6 +164,25 @@ data class MikaListArtworkGestures(
 val LocalMikaListArtworkGestures = compositionLocalOf { MikaListArtworkGestures() }
 
 val LocalMikaOnListArtworkGesture = compositionLocalOf<(Song, ArtworkGestureAction, Int) -> Unit> { { _, _, _ -> } }
+
+@Immutable
+data class MikaTrackTileConfig(
+    val forceSquared: Boolean = false,
+    val thumbnailSizeDp: Int = 0,
+    val tileHeightDp: Int = 0
+)
+
+val LocalMikaTrackTileConfig = compositionLocalOf { MikaTrackTileConfig() }
+
+@Immutable
+data class MikaSubpageHeaderStyles(
+    val album: SubpageHeaderStyle = SubpageHeaderStyle.COMPACT,
+    val artist: SubpageHeaderStyle = SubpageHeaderStyle.COMPACT,
+    val genre: SubpageHeaderStyle = SubpageHeaderStyle.COMPACT,
+    val playlist: SubpageHeaderStyle = SubpageHeaderStyle.COMPACT
+)
+
+val LocalMikaSubpageHeaderStyles = compositionLocalOf { MikaSubpageHeaderStyles() }
 
 @Composable
 fun rememberIsAppForeground(): Boolean {
@@ -205,6 +236,7 @@ fun MikaTheme(
     settings: AppSettings,
     artworkAccentPair: Pair<Color, Color>? = null,
     autoAccentPair: Pair<Color, Color>? = null,
+    songPlayerAccentOverride: Color? = null,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -231,7 +263,11 @@ fun MikaTheme(
     }
     val neutralSeed = if (isDark) Color(0xFF94A3B8) else Color(0xFF475569)
     val appSeedColor = if (settings.applyColorOnApp) selectedSeed else neutralSeed
-    val playerSeedColor = if (settings.applyColorOnPlayer) selectedSeed else neutralSeed
+    val playerSeedColor = when {
+        songPlayerAccentOverride != null -> songPlayerAccentOverride
+        settings.applyColorOnPlayer -> selectedSeed
+        else -> neutralSeed
+    }
 
     val harmonicShades = AccentPalette.deriveHarmonicThemeColors(appSeedColor, isDark = isDark)
     val playerShades = AccentPalette.deriveHarmonicThemeColors(playerSeedColor, isDark = isDark)
@@ -348,7 +384,17 @@ fun MikaTheme(
         applyColorOnPlayer = settings.applyColorOnPlayer,
         playerAccent = playerShades.primary,
         playerAccentSecondary = playerShades.secondary,
-        cornerRadiusDp = radius
+        cornerRadiusDp = radius,
+        actionDialogSurface = when {
+            isDark && settings.usePitchBlack -> lerp(Color(0xFF0A0B0F), harmonicShades.primary, 0.09f)
+            isDark -> lerp(darkSurface, harmonicShades.gradientEnd, 0.28f)
+            else -> lerp(MikaSurfaceLight, harmonicShades.container, 0.42f)
+        },
+        actionDialogBorder = when {
+            isDark && settings.usePitchBlack -> lerp(Color(0xFF1F2430), harmonicShades.primary, 0.34f)
+            isDark -> harmonicShades.primary.copy(alpha = 0.28f)
+            else -> harmonicShades.primary.copy(alpha = 0.24f)
+        }
     )
 
     val headingFontFamily = remember(settings.headingFont) {
@@ -376,6 +422,18 @@ fun MikaTheme(
             runCatching {
                 val window = (view.context as? Activity)?.window
                 if (window != null && view.isAttachedToWindow) {
+                    val lp = window.attributes
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+                            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                            window.attributes = lp
+                        }
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                            window.attributes = lp
+                        }
+                    }
                     val controller = WindowCompat.getInsetsController(window, view)
                     controller.isAppearanceLightStatusBars = !isDark
                     controller.isAppearanceLightNavigationBars = !isDark
@@ -405,17 +463,47 @@ fun MikaTheme(
         )
     }
 
+    val trackTileConfig = remember(
+        settings.forceSquaredTrackThumbnail,
+        settings.trackThumbnailSizeDp,
+        settings.trackTileHeightDp
+    ) {
+        MikaTrackTileConfig(
+            forceSquared = settings.forceSquaredTrackThumbnail,
+            thumbnailSizeDp = settings.trackThumbnailSizeDp,
+            tileHeightDp = settings.trackTileHeightDp
+        )
+    }
+    val subpageHeaderStyles = remember(
+        settings.albumHeaderStyle,
+        settings.artistHeaderStyle,
+        settings.genreHeaderStyle,
+        settings.playlistHeaderStyle
+    ) {
+        MikaSubpageHeaderStyles(
+            album = settings.albumHeaderStyle,
+            artist = settings.artistHeaderStyle,
+            genre = settings.genreHeaderStyle,
+            playlist = settings.playlistHeaderStyle
+        )
+    }
+
     CompositionLocalProvider(
         LocalDensity provides scaledDensity,
         LocalMikaColors provides extended,
         LocalMikaIconScale provides settings.appIconScale.coerceIn(0.80f, 1.30f),
         LocalMikaActualArtworkInLists provides settings.showActualArtworkInLists,
+        LocalMikaGroupArtworkByAlbum provides settings.groupArtworkByAlbum,
         LocalMikaActualArtworkRatio provides settings.showActualArtworkRatio,
         LocalMikaTrackSwipeEnabled provides settings.trackSwipeEnabled,
         LocalMikaPlayingHighlightStyle provides settings.playingTrackHighlightStyle,
         LocalMikaSongTileStyle provides settings.songTileStyle,
         LocalMikaHeadingFontFamily provides headingFontFamily,
-        LocalMikaListArtworkGestures provides listArtworkGestures
+        LocalMikaListArtworkGestures provides listArtworkGestures,
+        LocalMikaTrackTileConfig provides trackTileConfig,
+        LocalMikaSubpageHeaderStyles provides subpageHeaderStyles,
+        LocalMikaMiniPlayerBottomInset provides 0.dp,
+        LocalMikaAppIconPreset provides settings.appIconPreset
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
@@ -425,3 +513,6 @@ fun MikaTheme(
         )
     }
 }
+
+val LocalMikaMiniPlayerBottomInset = compositionLocalOf { 0.dp }
+val LocalMikaAppIconPreset = compositionLocalOf { AppIconPreset.BOY }

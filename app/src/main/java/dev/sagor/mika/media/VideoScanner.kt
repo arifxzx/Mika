@@ -22,6 +22,7 @@ import android.util.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.documentfile.provider.DocumentFile
+import dev.sagor.mika.cache.CacheStorage
 import dev.sagor.mika.cache.MikaPersistentCache
 import dev.sagor.mika.cache.MikaPersistentCache.CacheCategory
 import dev.sagor.mika.data.repository.MusicRepository
@@ -64,6 +65,7 @@ object VideoScanner {
     private const val KEY_TREE_URIS = "picked_video_tree_uris"
     private const val KEY_META_CACHE_JSON = "video_meta_index_v1"
     private const val CACHE_META_KEY = "video_meta_index_v2"
+    private const val CACHE_FOLDER_PATHS_KEY = "video_folder_paths_v1"
     private const val THUMB_DIR = "video_thumbs"
     private const val MAX_SAF_DEPTH = 7
     private const val MAX_DIR_DEPTH = 5
@@ -76,6 +78,9 @@ object VideoScanner {
     private val thumbMemoryCache = object : LruCache<String, ImageBitmap>(56) {}
     private val thumbSemaphore = Semaphore(3)
     private val probeSemaphore = Semaphore(4)
+    private val folderPathCache = ConcurrentHashMap<String, String>()
+    private val folderPathLoaded = AtomicBoolean(false)
+    private val folderPathDirty = AtomicBoolean(false)
 
     private data class CachedVideoMeta(
         val title: String,
@@ -113,28 +118,6 @@ object VideoScanner {
             val file = expectedThumbFile(context, uriStr)
             if (file.exists()) file.delete()
         }
-    }
-
-    fun overwriteCachedThumbnailBytes(
-        context: Context,
-        uriStr: String,
-        imageBytes: ByteArray,
-        maxDim: Int = 480
-    ): File? {
-        if (uriStr.isBlank() || imageBytes.isEmpty()) return null
-        val decoded = decodeSampledBitmapBytes(imageBytes, maxDim.coerceIn(160, 720)) ?: return null
-        val prepared = scaleSoftwareThumbnail(decoded, maxDim.coerceIn(160, 720)) ?: run {
-            if (!decoded.isRecycled) decoded.recycle()
-            return null
-        }
-        val tName = thumbFileName(uriStr)
-        val written = MikaPersistentCache.writeDirectFileAtomic(context, CacheCategory.VIDEO_THUMBS, tName) { fos ->
-            prepared.compress(Bitmap.CompressFormat.JPEG, 85, fos)
-        }
-        thumbMemoryCache.remove(uriStr)
-        if (prepared !== decoded && !decoded.isRecycled) decoded.recycle()
-        if (!prepared.isRecycled) prepared.recycle()
-        return written
     }
 
     private fun decodeSampledBitmapBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
@@ -235,6 +218,9 @@ object VideoScanner {
             .remove(KEY_META_CACHE_JSON)
             .apply()
         MikaPersistentCache.invalidateKey(context, CacheCategory.METADATA, CACHE_META_KEY)
+        MikaPersistentCache.invalidateKey(context, CacheCategory.METADATA, CACHE_FOLDER_PATHS_KEY)
+        folderPathCache.clear()
+        folderPathDirty.set(false)
         thumbMemoryCache.evictAll()
     }
 
@@ -242,8 +228,13 @@ object VideoScanner {
     private val trashFileLock = Any()
 
     fun loadTrashedVideos(context: Context): List<TrashedVideoRecord> = synchronized(trashFileLock) {
-        val file = File(context.filesDir, TRASHED_VIDEOS_FILE)
-        if (!file.exists()) return emptyList()
+        val unifiedFile = CacheStorage.trashedVideosFile(context)
+        val legacyFile = File(context.filesDir, TRASHED_VIDEOS_FILE)
+        val file = when {
+            unifiedFile.exists() -> unifiedFile
+            legacyFile.exists() -> legacyFile
+            else -> return emptyList()
+        }
         return runCatching {
             val raw = file.readText(StandardCharsets.UTF_8)
             val arr = JSONArray(raw)
@@ -282,7 +273,7 @@ object VideoScanner {
 
     private fun saveTrashedVideosLocked(context: Context, records: List<TrashedVideoRecord>) {
         runCatching {
-            val file = File(context.filesDir, TRASHED_VIDEOS_FILE)
+            val file = CacheStorage.trashedVideosFile(context)
             val arr = JSONArray()
             records.forEach { rec ->
                 arr.put(
@@ -304,11 +295,15 @@ object VideoScanner {
                     }
                 )
             }
-            val tmp = File(context.filesDir, "$TRASHED_VIDEOS_FILE.tmp")
+            val tmp = File(CacheStorage.trashDir(context), "$TRASHED_VIDEOS_FILE.tmp")
             tmp.writeText(arr.toString(), StandardCharsets.UTF_8)
             if (!tmp.renameTo(file)) {
                 tmp.copyTo(file, overwrite = true)
                 tmp.delete()
+            }
+            runCatching {
+                val legacy = File(context.filesDir, TRASHED_VIDEOS_FILE)
+                if (legacy.absolutePath != file.absolutePath && legacy.exists()) legacy.delete()
             }
         }
     }
@@ -1208,7 +1203,7 @@ object VideoScanner {
 
         fun resolveExistingMediaStoreVideo(relativePath: String, displayName: String): Uri? {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?"
             return runCatching {
                 resolver.query(collection, arrayOf(MediaStore.Video.Media._ID), sel, arrayOf(relativePath, displayName), null)?.use { c ->
@@ -1392,7 +1387,10 @@ object VideoScanner {
                         @Suppress("DEPRECATION")
                         val extRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
                         val rawRel = targetDir.absolutePath.removePrefix(extRoot).trim('/')
-                        val relPath = (if (rawRel.isNotBlank() && !rawRel.startsWith("/")) rawRel else "${Environment.DIRECTORY_MOVIES}/Mika").trimEnd('/') + "/"
+                        val fallbackRel = "${Environment.DIRECTORY_MOVIES}/Mika"
+                        val allowedRoots = setOf("movies", "dcim", "pictures", "download", "downloads")
+                        val topSeg = rawRel.substringBefore('/').lowercase()
+                        val relPath = (if (rawRel.isNotBlank() && !rawRel.startsWith("/") && topSeg in allowedRoots) rawRel else fallbackRel).trimEnd('/') + "/"
                         val existingMedia = resolveExistingMediaStoreVideo(relPath, requestedName)
                         var proceedMediaStore = true
                         var displayName = requestedName
@@ -1422,13 +1420,26 @@ object VideoScanner {
 
                         if (proceedMediaStore) {
                             val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                            val safeMime = mime.takeIf { it.startsWith("video/", ignoreCase = true) }
+                                ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.lowercase())
+                                    ?.takeIf { it.startsWith("video/", ignoreCase = true) }
+                                ?: "video/mp4"
                             val values = ContentValues().apply {
                                 put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-                                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                                put(MediaStore.MediaColumns.MIME_TYPE, safeMime)
                                 put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
                                 put(MediaStore.MediaColumns.IS_PENDING, 1)
                             }
                             val inserted = runCatching { resolver.insert(collection, values) }.getOrNull()
+                                ?: if (relPath != "$fallbackRel/") {
+                                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, "$fallbackRel/")
+                                    runCatching { resolver.insert(collection, values) }.getOrNull()
+                                } else null
+                                ?: run {
+                                    values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, "$fallbackRel/")
+                                    runCatching { resolver.insert(collection, values) }.getOrNull()
+                                }
                             if (inserted != null) {
                                 var copiedBytes = -1L
                                 val written = runCatching {
@@ -2587,15 +2598,17 @@ object VideoScanner {
         var height = 0
         var mime = "video/*"
         var metaTitle = fallbackTitle
-        runCatching {
+        try {
             retriever.setDataSource(file.absolutePath)
             durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
                 ?.takeIf { it.isNotBlank() }?.let { mime = it }
+        } catch (_: Throwable) {
+        } finally {
+            runCatching { retriever.release() }
         }
-        runCatching { retriever.release() }
 
         metaCache[uriStr] = CachedVideoMeta(
             title = metaTitle,
@@ -2663,15 +2676,17 @@ object VideoScanner {
         var height = 0
         var mime = mimeType
         var metaTitle = fallbackTitle
-        runCatching {
+        try {
             retriever.setDataSource(context, uri)
             durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
                 ?.takeIf { it.isNotBlank() }?.let { mime = it }
+        } catch (_: Throwable) {
+        } finally {
+            runCatching { retriever.release() }
         }
-        runCatching { retriever.release() }
 
         metaCache[uriStr] = CachedVideoMeta(
             title = metaTitle,
@@ -2782,7 +2797,7 @@ object VideoScanner {
         var mime = fallbackMime
         var metaTitle = resolvedName
 
-        runCatching {
+        try {
             retriever.setDataSource(context, uri)
             durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: 0L
@@ -2794,8 +2809,10 @@ object VideoScanner {
                 ?.takeIf { it.isNotBlank() }?.let { mime = it }
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
                 ?.takeIf { it.isNotBlank() && metaTitle.isBlank() }?.let { metaTitle = it }
+        } catch (_: Throwable) {
+        } finally {
+            runCatching { retriever.release() }
         }
-        runCatching { retriever.release() }
 
         val finalTitle = metaTitle.ifBlank {
             uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Video"
@@ -2947,9 +2964,9 @@ object VideoScanner {
             filePath = filePath,
             maxDim = maxDim
         ) ?: return null
-        val prepared = scaleSoftwareThumbnail(extracted, maxDim.coerceIn(160, 720)) ?: return null
+        val prepared = scaleSoftwareThumbnail(extracted, maxDim.coerceIn(256, 1024)) ?: return null
         val written = MikaPersistentCache.writeDirectFileAtomic(context, CacheCategory.VIDEO_THUMBS, tName) { fos ->
-            prepared.compress(Bitmap.CompressFormat.JPEG, 85, fos)
+            prepared.compress(Bitmap.CompressFormat.JPEG, 88, fos)
         }
         if (prepared !== extracted && !extracted.isRecycled) {
             extracted.recycle()
@@ -2964,13 +2981,13 @@ object VideoScanner {
         context: Context,
         contentUri: String,
         filePath: String = "",
-        maxDim: Int = 480
+        maxDim: Int = 1024
     ): Bitmap? {
         val file = ensureVideoThumbnailCached(
             context = context,
             contentUri = contentUri,
             filePath = filePath,
-            maxDim = maxOf(maxDim, 480)
+            maxDim = maxOf(maxDim, 1024)
         ) ?: return null
         val safeMaxDim = maxDim.coerceIn(64, 1080)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -2992,7 +3009,7 @@ object VideoScanner {
     }
 
     /**
-     * Lazy, bounded, LRU + disk cached video thumbnail loader.
+     * Lazy, bounded, LRU + disk cached video poster loader.
      * Prioritizes original embedded cover art/attachment first and falls back to a video frame only if none exists,
      * stored exclusively inside MikaPersistentCache (CacheCategory.VIDEO_THUMBS).
      */
@@ -3024,14 +3041,14 @@ object VideoScanner {
                     val rawBmp = extractPreferredVideoThumbnailBitmap(
                         context = context,
                         contentUri = video.contentUri,
-                        maxDim = 480
+                        maxDim = 1024
                     ) ?: return@withPermit null
 
                     coroutineContext.ensureActive()
-                    val scaled = scaleSoftwareThumbnail(rawBmp, 480) ?: return@withPermit null
+                    val scaled = scaleSoftwareThumbnail(rawBmp, 1024) ?: return@withPermit null
 
                     MikaPersistentCache.writeDirectFileAtomic(context, CacheCategory.VIDEO_THUMBS, tName) { fos ->
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 85, fos)
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 88, fos)
                     }
 
                     val imageBitmap = scaled.asImageBitmap()
@@ -3106,5 +3123,126 @@ object VideoScanner {
                 root.toString().toByteArray(StandardCharsets.UTF_8)
             )
         }
+    }
+
+    private fun ensureFolderPathCacheLoaded(context: Context) {
+        if (folderPathLoaded.compareAndSet(false, true)) {
+            val bytes = MikaPersistentCache.getBytesSync(context, CacheCategory.METADATA, CACHE_FOLDER_PATHS_KEY) ?: return
+            runCatching {
+                val root = JSONObject(String(bytes, StandardCharsets.UTF_8))
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val uri = keys.next()
+                    val path = root.optString(uri, "").trim('/')
+                    if (path.isNotBlank()) folderPathCache[uri] = path
+                }
+            }
+        }
+    }
+
+    fun normalizeFolderHierarchyPath(
+        rawPath: String = "",
+        relativePath: String = "",
+        contentUri: String = "",
+        fallbackFolderName: String = ""
+    ): String {
+        val relClean = relativePath.replace('\\', '/').trim('/').takeIf { it.isNotBlank() }
+        if (relClean != null) return relClean
+
+        val fileClean = rawPath.replace('\\', '/').trim()
+        if (fileClean.isNotBlank()) {
+            val parent = fileClean.substringBeforeLast('/', "")
+            val stripped = stripStorageRootPrefix(parent)
+            if (stripped.isNotBlank()) return stripped
+        }
+
+        if (contentUri.isNotBlank()) {
+            runCatching {
+                val parsed = Uri.parse(contentUri)
+                when (parsed.scheme?.lowercase()) {
+                    "file" -> {
+                        val p = parsed.path.orEmpty().replace('\\', '/')
+                        val parent = p.substringBeforeLast('/', "")
+                        val stripped = stripStorageRootPrefix(parent)
+                        if (stripped.isNotBlank()) return stripped
+                    }
+                    "content" -> {
+                        val docId = runCatching { DocumentsContract.getDocumentId(parsed) }.getOrNull()
+                            ?: parsed.lastPathSegment
+                        if (!docId.isNullOrBlank()) {
+                            val afterColon = docId.substringAfter(':', docId).replace('\\', '/').trim('/')
+                            val parent = afterColon.substringBeforeLast('/', "")
+                            if (parent.isNotBlank() && !parent.equals("document", ignoreCase = true)) {
+                                return parent
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return fallbackFolderName.replace('\\', '/').trim('/').ifBlank { "Videos" }
+    }
+
+    private fun stripStorageRootPrefix(path: String): String {
+        val norm = path.replace('\\', '/').trim('/')
+        if (norm.isBlank()) return ""
+        val markers = listOf("storage/emulated/0/", "sdcard/", "storage/self/primary/")
+        for (marker in markers) {
+            val idx = norm.indexOf(marker, ignoreCase = true)
+            if (idx >= 0) {
+                val tail = norm.substring(idx + marker.length).trim('/')
+                if (tail.isNotBlank()) return tail
+            }
+        }
+        return norm
+    }
+
+    fun recordVideoFolderPath(
+        uriStr: String,
+        rawPath: String = "",
+        relativePath: String = "",
+        fallbackFolderName: String = ""
+    ) {
+        if (uriStr.isBlank()) return
+        val normalized = normalizeFolderHierarchyPath(
+            rawPath = rawPath,
+            relativePath = relativePath,
+            contentUri = uriStr,
+            fallbackFolderName = fallbackFolderName
+        )
+        if (normalized.isNotBlank() && folderPathCache[uriStr] != normalized) {
+            folderPathCache[uriStr] = normalized
+            folderPathDirty.set(true)
+        }
+    }
+
+    fun flushFolderPathCache(context: Context) {
+        if (!folderPathDirty.compareAndSet(true, false)) return
+        runCatching {
+            val root = JSONObject()
+            folderPathCache.entries.take(3000).forEach { (uri, path) ->
+                root.put(uri, path)
+            }
+            MikaPersistentCache.putBytesSync(
+                context,
+                CacheCategory.METADATA,
+                CACHE_FOLDER_PATHS_KEY,
+                root.toString().toByteArray(StandardCharsets.UTF_8)
+            )
+        }
+    }
+
+    fun resolveFolderPath(
+        context: Context,
+        contentUri: String,
+        folderName: String
+    ): String {
+        ensureFolderPathCacheLoaded(context)
+        val cached = folderPathCache[contentUri]
+        if (!cached.isNullOrBlank()) return cached
+        return normalizeFolderHierarchyPath(
+            contentUri = contentUri,
+            fallbackFolderName = folderName
+        )
     }
 }

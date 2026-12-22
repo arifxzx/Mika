@@ -28,7 +28,7 @@ import dev.sagor.mika.model.Song
 import dev.sagor.mika.ui.components.SongActionsSheet
 import dev.sagor.mika.ui.screens.PlaylistsScreen
 import dev.sagor.mika.ui.screens.QueueSheet
-import dev.sagor.mika.ui.screens.SettingsScreen
+import dev.sagor.mika.ui.screens.settings.SettingsScreen
 import dev.sagor.mika.ui.theme.MikaTheme
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -241,7 +241,7 @@ class MikaDec10RegressionTest {
     }
 
     @Test
-    fun `playlists screen smart cards support quick play without opening detail`() {
+    fun `playlists screen quick collection cards omit play button and open detail`() {
         var playedCollection: CollectionType? = null
         var openedCollection: CollectionType? = null
         composeTestRule.setContent {
@@ -262,10 +262,11 @@ class MikaDec10RegressionTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("default_playlist_play_favorites").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("default_playlist_play_favorites").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("default_playlist_favorites").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
-        assertEquals(CollectionType.FAVORITES, playedCollection)
-        assertNull(openedCollection)
+        assertEquals(CollectionType.FAVORITES, openedCollection)
+        assertNull(playedCollection)
     }
 
     @Test

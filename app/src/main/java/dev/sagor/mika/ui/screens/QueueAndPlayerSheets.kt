@@ -57,7 +57,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import dev.sagor.mika.ui.components.MikaSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -93,6 +93,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import dev.sagor.mika.ui.screens.settings.components.SettingsDropdownOption
+import dev.sagor.mika.ui.screens.settings.components.SettingsDropdownRow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -104,13 +106,17 @@ import dev.sagor.mika.model.PlayingTrackHighlightStyle
 import dev.sagor.mika.model.SleepTimerState
 import dev.sagor.mika.ui.components.MikaGlassSurface
 import dev.sagor.mika.ui.components.MikaIconTooltip
+import dev.sagor.mika.ui.components.MikaReorderHandle
 import dev.sagor.mika.ui.components.MikaSleekSlider
 import dev.sagor.mika.ui.components.MikaTooltipIconButton
 import dev.sagor.mika.ui.components.TrackArtwork
+import dev.sagor.mika.ui.components.rememberMikaReorderableState
 import dev.sagor.mika.ui.icons.MikaIcons
-import dev.sagor.mika.ui.theme.LocalMikaActualArtworkRatio
+import dev.sagor.mika.model.SongTileStyle
+import dev.sagor.mika.ui.theme.LocalMikaActualArtworkInLists
 import dev.sagor.mika.ui.theme.LocalMikaColors
 import dev.sagor.mika.ui.theme.LocalMikaPlayingHighlightStyle
+import dev.sagor.mika.ui.theme.LocalMikaSongTileStyle
 import dev.sagor.mika.ui.theme.mikaScaledIcon
 import dev.sagor.mika.util.Formatters
 import kotlinx.coroutines.delay
@@ -123,8 +129,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import dev.sagor.mika.ui.components.MikaDropdownMenu
+import dev.sagor.mika.ui.components.MikaDropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import dev.sagor.mika.model.Song
 import dev.sagor.mika.model.TrackSwipeAction
@@ -160,12 +166,6 @@ fun QueueSheet(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
-    var draggingKey by remember { mutableStateOf<String?>(null) }
-    var dragStartIndex by remember { mutableIntStateOf(-1) }
-    var dragCurrentIndex by remember { mutableIntStateOf(-1) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    var itemHeightPx by remember { mutableFloatStateOf(164f) }
-    val itemSpacingPx = with(density) { 4.dp.toPx() }
     var headerDismissDragPx by remember { mutableFloatStateOf(0f) }
     val latestMoveItem by rememberUpdatedState(onMoveItem)
     val latestDismiss by rememberUpdatedState(onDismiss)
@@ -185,99 +185,18 @@ fun QueueSheet(
         }
     }
 
-    var pendingCommitSongIds by remember { mutableStateOf<List<Long>?>(null) }
-    var pendingCommitDeadlineMs by remember { mutableLongStateOf(0L) }
-
     val canonicalEntries = remember(playbackState.queue) {
         buildQueueDragEntries(playbackState.queue)
     }
-    val draftEntries = remember {
-        mutableStateListOf<QueueDragEntry>().apply { addAll(canonicalEntries) }
-    }
-    LaunchedEffect(canonicalEntries, draggingKey) {
-        if (draggingKey != null) return@LaunchedEffect
-        val pending = pendingCommitSongIds
-        if (pending != null) {
-            if (canonicalEntries.map { it.song.id } == pending) {
-                pendingCommitSongIds = null
-                if (!queueEntriesMatch(draftEntries, canonicalEntries)) {
-                    draftEntries.clear()
-                    draftEntries.addAll(canonicalEntries)
-                }
-                return@LaunchedEffect
-            }
-            val remainingMs = pendingCommitDeadlineMs - SystemClock.elapsedRealtime()
-            if (remainingMs > 0L) {
-                delay(remainingMs)
-                if (draggingKey == null && pendingCommitSongIds != null) {
-                    pendingCommitSongIds = null
-                    if (!queueEntriesMatch(draftEntries, canonicalEntries)) {
-                        draftEntries.clear()
-                        draftEntries.addAll(canonicalEntries)
-                    }
-                }
-                return@LaunchedEffect
-            } else {
-                pendingCommitSongIds = null
-            }
+    val reorderState = rememberMikaReorderableState(
+        items = canonicalEntries,
+        keySelector = { it.stableKey },
+        spacing = 4.dp,
+        lazyListState = listState,
+        onCommitOrder = { _, start, end ->
+            latestMoveItem(start, end)
         }
-        if (!queueEntriesMatch(draftEntries, canonicalEntries)) {
-            draftEntries.clear()
-            draftEntries.addAll(canonicalEntries)
-        }
-    }
-
-    LaunchedEffect(draggingKey) {
-        val activeKey = draggingKey ?: return@LaunchedEffect
-        val edgeThresholdPx = with(density) { 56.dp.toPx() }
-        val maxScrollPerFramePx = with(density) { 10.dp.toPx() }
-        while (draggingKey == activeKey) {
-            val layoutInfo = listState.layoutInfo
-            val activeInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey }
-            if (activeInfo != null) {
-                val viewportStart = layoutInfo.viewportStartOffset.toFloat()
-                val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
-                val visualTop = activeInfo.offset + dragOffsetY
-                val visualBottom = visualTop + activeInfo.size
-                val delta = when {
-                    visualBottom > viewportEnd - edgeThresholdPx -> {
-                        val ratio = ((visualBottom - (viewportEnd - edgeThresholdPx)) / edgeThresholdPx).coerceIn(0f, 1.5f)
-                        maxScrollPerFramePx * ratio
-                    }
-                    visualTop < viewportStart + edgeThresholdPx -> {
-                        val ratio = (((viewportStart + edgeThresholdPx) - visualTop) / edgeThresholdPx).coerceIn(0f, 1.5f)
-                        -maxScrollPerFramePx * ratio
-                    }
-                    else -> 0f
-                }
-                if (abs(delta) > 0.5f) {
-                    val consumed = listState.scrollBy(delta)
-                    if (abs(consumed) > 0.5f) {
-                        dragOffsetY += consumed
-                        val stepPx = (itemHeightPx + itemSpacingPx).coerceAtLeast(48f)
-                        val thresholdPx = (stepPx * 0.52f).coerceAtLeast(28f)
-                        while (dragOffsetY > thresholdPx && dragCurrentIndex in 0 until draftEntries.lastIndex) {
-                            val idx = dragCurrentIndex
-                            val moved = draftEntries.removeAt(idx)
-                            draftEntries.add(idx + 1, moved)
-                            dragCurrentIndex = idx + 1
-                            dragOffsetY -= stepPx
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                        while (dragOffsetY < -thresholdPx && dragCurrentIndex > 0 && dragCurrentIndex < draftEntries.size) {
-                            val idx = dragCurrentIndex
-                            val moved = draftEntries.removeAt(idx)
-                            draftEntries.add(idx - 1, moved)
-                            dragCurrentIndex = idx - 1
-                            dragOffsetY += stepPx
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                    }
-                }
-            }
-            delay(16L)
-        }
-    }
+    )
 
     val totalDurationMs = remember(playbackState.queue) {
         playbackState.queue.sumOf { it.durationMs.coerceAtLeast(0L) }
@@ -660,8 +579,8 @@ fun QueueSheet(
                                                 modifier = Modifier.size(mikaScaledIcon(21.dp))
                                             )
                                         }
-                                        DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                                            DropdownMenuItem(
+                                        MikaDropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                                            MikaDropdownMenuItem(
                                                 leadingIcon = { Icon(MikaIcons.LocateCurrent, null, modifier = Modifier.size(18.dp)) },
                                                 text = { Text("Locate current track") },
                                                 onClick = {
@@ -673,7 +592,7 @@ fun QueueSheet(
                                                     }
                                                 }
                                             )
-                                            DropdownMenuItem(
+                                            MikaDropdownMenuItem(
                                                 leadingIcon = { Icon(MikaIcons.Cleaning, null, modifier = Modifier.size(18.dp)) },
                                                 text = { Text("Clear Queue") },
                                                 enabled = playbackState.queue.isNotEmpty(),
@@ -720,10 +639,10 @@ fun QueueSheet(
 
                         HorizontalDivider(color = mikaColors.glassBorder)
 
-                        val visibleEntries = remember(draftEntries.toList(), filterQuery) {
+                        val visibleEntries = remember(reorderState.items.toList(), filterQuery) {
                             val q = filterQuery.trim()
-                            if (q.isEmpty()) draftEntries.toList()
-                            else draftEntries.filter { entry ->
+                            if (q.isEmpty()) reorderState.items.toList()
+                            else reorderState.items.filter { entry ->
                                 val s = entry.song
                                 s.title.contains(q, ignoreCase = true) ||
                                     s.artist.contains(q, ignoreCase = true) ||
@@ -750,7 +669,7 @@ fun QueueSheet(
                             }
                             LazyColumn(
                                 state = listState,
-                                userScrollEnabled = draggingKey == null,
+                                userScrollEnabled = reorderState.draggingKey == null,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth(),
@@ -767,7 +686,7 @@ fun QueueSheet(
                                     val queueIndex = entry.originalIndex
                                     val liveIndex = if (isFiltered) queueIndex else visibleIdx
                                     val isCurrent = itemKey == currentEntryKey
-                                    val isDragging = itemKey == draggingKey
+                                    val isDragging = reorderState.isDraggingKey(itemKey)
                                     val latestCurrentPos by rememberUpdatedState(liveIndex)
                                     val rowShape = RoundedCornerShape(12.dp)
 
@@ -829,7 +748,7 @@ fun QueueSheet(
                                     ) {
                                         val swipeFeatureEnabled = queueSwipeEnabled &&
                                             (queueSwipeLeftAction != TrackSwipeAction.NONE || queueSwipeRightAction != TrackSwipeAction.NONE)
-                                        val latestCanSwipe by rememberUpdatedState(swipeFeatureEnabled && draggingKey == null)
+                                        val latestCanSwipe by rememberUpdatedState(swipeFeatureEnabled && reorderState.draggingKey == null)
                                         if (swipeFeatureEnabled && !isDragging && abs(swipeOffsetX.value) > 4f) {
                                             val swipingRight = swipeOffsetX.value > 0f
                                             val activeAction = if (swipingRight) queueSwipeRightAction else queueSwipeLeftAction
@@ -877,13 +796,34 @@ fun QueueSheet(
                                             }
                                         }
 
+                                        val qTileStyle = LocalMikaSongTileStyle.current
+                                        val qArtSize = when (qTileStyle) {
+                                            SongTileStyle.COMPACT_DENSE -> 40.dp
+                                            SongTileStyle.SHOWCASE_META -> 56.dp
+                                            else -> 48.dp
+                                        }
+                                        val qArtCorner = when (qTileStyle) {
+                                            SongTileStyle.COMPACT_DENSE -> 8.dp
+                                            SongTileStyle.SHOWCASE_META -> 12.dp
+                                            else -> 10.dp
+                                        }
+                                        val qRowBg = if (!isCurrent) {
+                                            when (qTileStyle) {
+                                                SongTileStyle.ELEVATED_CARD -> MaterialTheme.colorScheme.surfaceContainerLow
+                                                SongTileStyle.GLASS_TILE -> LocalMikaColors.current.glassSurface.copy(alpha = if (LocalMikaColors.current.isDark) 0.54f else 0.72f)
+                                                SongTileStyle.SHOWCASE_META -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.78f)
+                                                else -> Color.Transparent
+                                            }
+                                        } else {
+                                            Color.Transparent
+                                        }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .offset { IntOffset(swipeOffsetX.value.roundToInt(), 0) }
                                                 .graphicsLayer {
                                                     if (isDragging) {
-                                                        translationY = dragOffsetY
+                                                        translationY = reorderState.dragOffsetY
                                                         scaleX = 1.02f
                                                         scaleY = 1.02f
                                                         shadowElevation = 14f
@@ -891,7 +831,8 @@ fun QueueSheet(
                                                 }
                                                 .onSizeChanged { size ->
                                                     if (size.height > 0) {
-                                                        itemHeightPx = size.height.toFloat()
+                                                        reorderState.itemHeights[itemKey] = size.height
+                                                        reorderState.fallbackItemHeightPx = size.height.toFloat()
                                                     }
                                                 }
                                                 .clip(rowShape)
@@ -964,24 +905,30 @@ fun QueueSheet(
                                                     val idx = if (isFiltered) {
                                                         queueIndex
                                                     } else {
-                                                        draftEntries.indexOfFirst { it.stableKey == itemKey }
+                                                        reorderState.items.indexOfFirst { it.stableKey == itemKey }
                                                             .takeIf { it >= 0 } ?: queueIndex
                                                     }
                                                     onSelectIndex(idx)
                                                 }
-                                                .padding(start = 8.dp, end = 4.dp, top = 7.dp, bottom = 7.dp)
+                                                .background(qRowBg, rowShape)
+                                                .padding(
+                                                    start = 8.dp,
+                                                    end = 4.dp,
+                                                    top = if (qTileStyle == SongTileStyle.COMPACT_DENSE) 4.dp else 7.dp,
+                                                    bottom = if (qTileStyle == SongTileStyle.COMPACT_DENSE) 4.dp else 7.dp
+                                                )
                                                 .testTag("queue_item_${song.id}"),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             TrackArtwork(
                                                 song = song,
-                                                cornerRadius = 10.dp,
+                                                cornerRadius = qArtCorner,
                                                 isCurrentTrack = isCurrent,
                                                 isPlaying = playbackState.isPlaying,
-                                                preserveAspectRatio = LocalMikaActualArtworkRatio.current,
-                                                modifier = Modifier.size(48.dp)
+                                                preserveAspectRatio = LocalMikaActualArtworkInLists.current,
+                                                modifier = Modifier.size(qArtSize)
                                             )
-                                            Spacer(Modifier.width(10.dp))
+                                            Spacer(Modifier.width(if (qTileStyle == SongTileStyle.COMPACT_DENSE) 8.dp else 10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = song.title,
@@ -991,95 +938,33 @@ fun QueueSheet(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
-                                                    text = song.artist.ifBlank { song.album.ifBlank { "Unknown Artist" } },
+                                                    text = if (qTileStyle == SongTileStyle.SHOWCASE_META && song.album.isNotBlank()) {
+                                                        "${song.artist.ifBlank { "Unknown Artist" }} · ${song.album}"
+                                                    } else {
+                                                        song.artist.ifBlank { song.album.ifBlank { "Unknown Artist" } }
+                                                    },
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            val latestIsFiltered by rememberUpdatedState(isFiltered)
                                             if (!isFiltered) {
-                                                var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                                                Box(
-                                                    contentAlignment = Alignment.Center,
-                                                    modifier = Modifier
-                                                        .size(48.dp)
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .onGloballyPositioned { handleCoords = it }
-                                                        .pointerInput(itemKey) {
-                                                            awaitEachGesture {
-                                                                val down = awaitFirstDown(requireUnconsumed = false)
-                                                                if (latestIsFiltered) return@awaitEachGesture
-                                                                val startIdx = draftEntries.indexOfFirst { it.stableKey == itemKey }
-                                                                if (startIdx < 0) return@awaitEachGesture
-                                                                down.consume()
-                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                draggingKey = itemKey
-                                                                dragStartIndex = startIdx
-                                                                dragCurrentIndex = startIdx
-                                                                dragOffsetY = 0f
-                                                                var lastRootY = handleCoords?.localToRoot(down.position)?.y ?: down.position.y
-                                                                try {
-                                                                    while (true) {
-                                                                        val event = awaitPointerEvent()
-                                                                        val change = event.changes.firstOrNull { it.id == down.id } ?: continue
-                                                                        if (!change.pressed) break
-                                                                        val curRootY = handleCoords?.localToRoot(change.position)?.y ?: change.position.y
-                                                                        val dy = curRootY - lastRootY
-                                                                        lastRootY = curRootY
-                                                                        change.consume()
-                                                                        dragOffsetY += dy
-                                                                        val fullStepPx = (itemHeightPx + itemSpacingPx).coerceAtLeast(48f)
-                                                                        val thresholdPx = (fullStepPx * 0.50f).coerceAtLeast(24f)
-                                                                        while (dragOffsetY > thresholdPx && dragCurrentIndex < draftEntries.lastIndex) {
-                                                                            val next = dragCurrentIndex + 1
-                                                                            val moved = draftEntries.removeAt(dragCurrentIndex)
-                                                                            draftEntries.add(next, moved)
-                                                                            dragCurrentIndex = next
-                                                                            dragOffsetY -= fullStepPx
-                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                        }
-                                                                        while (dragOffsetY < -thresholdPx && dragCurrentIndex > 0) {
-                                                                            val prev = dragCurrentIndex - 1
-                                                                            val moved = draftEntries.removeAt(dragCurrentIndex)
-                                                                            draftEntries.add(prev, moved)
-                                                                            dragCurrentIndex = prev
-                                                                            dragOffsetY += fullStepPx
-                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                        }
-                                                                    }
-                                                                } finally {
-                                                                    val start = dragStartIndex
-                                                                    val end = dragCurrentIndex
-                                                                    draggingKey = null
-                                                                    dragStartIndex = -1
-                                                                    dragCurrentIndex = -1
-                                                                    dragOffsetY = 0f
-                                                                    if (start >= 0 && end >= 0 && start != end) {
-                                                                        pendingCommitSongIds = draftEntries.map { it.song.id }
-                                                                        pendingCommitDeadlineMs = SystemClock.elapsedRealtime() + 1200L
-                                                                        latestMoveItem(start, end)
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        .testTag("queue_drag_handle_$liveIndex")
-                                                ) {
-                                                    Icon(
-                                                        imageVector = MikaIcons.DragHandle,
-                                                        contentDescription = "Drag to reorder",
-                                                        tint = if (isDragging || isCurrent) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(mikaScaledIcon(18.dp))
-                                                    )
-                                                }
+                                                MikaReorderHandle(
+                                                    state = reorderState,
+                                                    itemKey = itemKey,
+                                                    contentDescription = "Drag to reorder",
+                                                    accent = if (isDragging || isCurrent) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    iconSize = 18.dp,
+                                                    modifier = Modifier.testTag("queue_drag_handle_$liveIndex")
+                                                )
                                             }
                                             IconButton(
                                                 onClick = {
                                                     val idx = if (isFiltered) {
                                                         queueIndex
                                                     } else {
-                                                        draftEntries.indexOfFirst { it.stableKey == itemKey }
+                                                        reorderState.items.indexOfFirst { it.stableKey == itemKey }
                                                             .takeIf { it >= 0 } ?: queueIndex
                                                     }
                                                     onRemoveIndex(idx)
@@ -1103,322 +988,6 @@ fun QueueSheet(
             }
         }
     }
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
-@Composable
-fun EqualizerSheet(
-    state: EqualizerState,
-    onToggleEnabled: (Boolean) -> Unit,
-    onSelectPreset: (EqPreset) -> Unit,
-    onBandChange: (Int, Int) -> Unit,
-    onBassBoostChange: (Int) -> Unit,
-    onVirtualizerChange: (Int) -> Unit,
-    onReset: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val accent = MaterialTheme.colorScheme.primary
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 22.dp)
-                .testTag("equalizer_sheet"),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // Compact Studio Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .combinedClickable(
-                            onClick = {},
-                            onDoubleClick = onReset
-                        )
-                        .testTag("equalizer_header_reset")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(accent.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = MikaIcons.Equalizer,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(mikaScaledIcon(22.dp))
-                        )
-                    }
-                    Column {
-                        Text("Equalizer & FX", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            text = if (state.isSupported) "Studio DSP Active" else "Software DSP",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (state.enabled) accent else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    MikaTooltipIconButton(
-                        description = "Reset equalizer",
-                        onClick = onReset,
-                        modifier = Modifier.size(42.dp)
-                    ) {
-                        Icon(MikaIcons.Refresh, contentDescription = "Reset equalizer", modifier = Modifier.size(mikaScaledIcon(22.dp)))
-                    }
-                    Switch(
-                        checked = state.enabled,
-                        onCheckedChange = onToggleEnabled,
-                        modifier = Modifier.testTag("equalizer_enable_switch")
-                    )
-                }
-            }
-
-            // 9 Preset Profiles
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(EqPreset.entries) { preset ->
-                    FilterChip(
-                        selected = state.preset == preset,
-                        onClick = { onSelectPreset(preset) },
-                        label = { Text(preset.label, fontWeight = FontWeight.Bold) }
-                    )
-                }
-            }
-
-            // Compact Vertical Band Faders Side-by-Side
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    state.bandLevelsMb.forEachIndexed { idx, levelMb ->
-                        val freqHz = state.bandFrequenciesHz.getOrElse(idx) { 1000 }
-                        VerticalEqFader(
-                            frequencyLabel = Formatters.formatFrequencyHz(freqHz),
-                            levelMb = levelMb,
-                            minMb = state.minBandLevelMb,
-                            maxMb = state.maxBandLevelMb,
-                            enabled = state.enabled,
-                            accentColor = accent,
-                            onLevelChange = { onBandChange(idx, it) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            // Compact Side-by-Side Bass Boost & Virtualizer
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(MikaIcons.Equalizer, null, tint = accent, modifier = Modifier.size(mikaScaledIcon(18.dp)))
-                                Text("Bass", style = MaterialTheme.typography.titleSmall)
-                            }
-                            Text(
-                                "${state.bassBoostStrength / 10}%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = accent
-                            )
-                        }
-                        CompactSlimSlider(
-                            value = state.bassBoostStrength.toFloat(),
-                            onValueChange = { onBassBoostChange(it.toInt()) },
-                            valueRange = 0f..1000f,
-                            accentColor = accent
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(MikaIcons.Disc, null, tint = accent, modifier = Modifier.size(mikaScaledIcon(18.dp)))
-                                Text("3D Stage", style = MaterialTheme.typography.titleSmall)
-                            }
-                            Text(
-                                "${state.virtualizerStrength / 10}%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = accent
-                            )
-                        }
-                        CompactSlimSlider(
-                            value = state.virtualizerStrength.toFloat(),
-                            onValueChange = { onVirtualizerChange(it.toInt()) },
-                            valueRange = 0f..1000f,
-                            accentColor = accent
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VerticalEqFader(
-    frequencyLabel: String,
-    levelMb: Int,
-    minMb: Int,
-    maxMb: Int,
-    enabled: Boolean,
-    accentColor: Color,
-    onLevelChange: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val range = (maxMb - minMb).coerceAtLeast(1).toFloat()
-    val fraction = ((levelMb - minMb) / range).coerceIn(0f, 1f)
-    val dbText = String.format("%+.0f", levelMb / 100f)
-    val trackBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
-    val activeColor = if (enabled) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
-
-    var trackHeightPx by remember { mutableFloatStateOf(1f) }
-
-    fun valueFromY(y: Float): Int {
-        val norm = (1f - (y / trackHeightPx)).coerceIn(0f, 1f)
-        return (minMb + norm * range).roundToInt().coerceIn(minMb, maxMb)
-    }
-
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(
-            text = "${dbText}dB",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (levelMb != 0 && enabled) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        Box(
-            modifier = Modifier
-                .width(40.dp)
-                .height(142.dp)
-                .onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                .pointerInput(minMb, maxMb) {
-                    detectTapGestures { offset ->
-                        onLevelChange(valueFromY(offset.y))
-                    }
-                }
-                .pointerInput(minMb, maxMb) {
-                    detectVerticalDragGestures { change, _ ->
-                        change.consume()
-                        onLevelChange(valueFromY(change.position.y))
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val trackW = 5.dp.toPx()
-                val centerX = size.width / 2f
-                val pad = 8.dp.toPx()
-                val usableH = (size.height - pad * 2).coerceAtLeast(1f)
-
-                // Background rail
-                drawRoundRect(
-                    color = trackBg,
-                    topLeft = Offset(centerX - trackW / 2f, pad),
-                    size = Size(trackW, usableH),
-                    cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
-                )
-
-                // 0 dB center marker
-                val zeroY = pad + usableH * 0.5f
-                drawLine(
-                    color = trackBg.copy(alpha = 0.45f),
-                    start = Offset(centerX - 9.dp.toPx(), zeroY),
-                    end = Offset(centerX + 9.dp.toPx(), zeroY),
-                    strokeWidth = 1.5.dp.toPx()
-                )
-
-                // Active fill from 0 dB or bottom
-                val thumbY = pad + usableH * (1f - fraction)
-                val fillTop = minOf(thumbY, zeroY)
-                val fillHeight = abs(zeroY - thumbY).coerceAtLeast(2.dp.toPx())
-                drawRoundRect(
-                    color = activeColor,
-                    topLeft = Offset(centerX - trackW / 2f, fillTop),
-                    size = Size(trackW, fillHeight),
-                    cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
-                )
-
-                // Thumb pill
-                drawCircle(
-                    color = Color.White,
-                    radius = 7.5.dp.toPx(),
-                    center = Offset(centerX, thumbY)
-                )
-                drawCircle(
-                    color = activeColor,
-                    radius = 4.5.dp.toPx(),
-                    center = Offset(centerX, thumbY)
-                )
-            }
-        }
-
-        Text(
-            text = frequencyLabel,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -1619,7 +1188,7 @@ fun SleepTimerSheet(
                                 )
                             }
                         }
-                        Switch(
+                        MikaSwitch(
                             checked = sleepTimerState.fadeOutEnabled,
                             onCheckedChange = onToggleFadeOut
                         )
@@ -1901,7 +1470,7 @@ fun SpeedAndPitchSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
-                        Switch(
+                        MikaSwitch(
                             checked = linkPitchToSpeed,
                             onCheckedChange = { checked ->
                                 linkPitchToSpeed = checked
@@ -1930,9 +1499,9 @@ fun CompactSlimSlider(
         onValueChange = onValueChange,
         valueRange = valueRange,
         accentColor = accentColor,
-        secondaryColor = LocalMikaColors.current.accentSecondary,
-        trackHeight = 4.5.dp,
-        thumbRadius = 7.dp,
+        secondaryColor = accentColor,
+        trackHeight = 3.dp,
+        thumbRadius = 6.dp,
         touchHeight = 34.dp,
         modifier = modifier
     )

@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -15,6 +18,7 @@ import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -25,16 +29,20 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.test.core.app.ApplicationProvider
 import dev.sagor.mika.data.backup.BackupSettingsDto
 import dev.sagor.mika.data.prefs.SettingsDataStore
+import dev.sagor.mika.media.VideoScanner
 import dev.sagor.mika.model.AppSettings
+import dev.sagor.mika.model.SortDirection
 import dev.sagor.mika.model.VideoItem
 import dev.sagor.mika.model.VideoOrientationMode
 import dev.sagor.mika.model.VideoPlaybackUiState
+import dev.sagor.mika.model.VideoSortField
 import dev.sagor.mika.ui.screens.FullVideoPlayerScreen
-import dev.sagor.mika.ui.screens.PlaybackAudioAndQueueExtras
+import dev.sagor.mika.ui.screens.VideosScreen
+import dev.sagor.mika.ui.screens.settings.sections.PlaybackAudioAndQueueExtras
 import dev.sagor.mika.ui.screens.buildSettingsSearchCatalog
 import dev.sagor.mika.ui.screens.fuzzySearchSettings
 import dev.sagor.mika.ui.screens.resolveTargetVideoOrientation
-import dev.sagor.mika.ui.screens.settings.settingsVideoCategoryItems
+import dev.sagor.mika.ui.screens.settings.sections.settingsVideoCategoryItems
 import dev.sagor.mika.ui.theme.MikaTheme
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -61,53 +69,57 @@ class VideoFeaturesAndGesturesRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dataStore = SettingsDataStore(context)
 
-        dataStore.updateAutoPlayOnNextPrevious(false)
-        dataStore.updateVideoDoubleTapToSeek(false)
-        dataStore.updateVideoLongPress2xSpeed(false)
-        dataStore.updateVideoDoubleTapToPause(false)
-        dataStore.updateVideoHorizontalSwipeSeek(false)
-        dataStore.updateVideoRightSwipeVolume(false)
-        dataStore.updateVideoLeftSwipeBrightness(false)
-        dataStore.updateAutoPlayNextVideo(false)
-        dataStore.updateEnablePipOnMinimize(false)
-        dataStore.updateVideoOrientationMode(VideoOrientationMode.LANDSCAPE)
+        try {
+            dataStore.updateAutoPlayOnNextPrevious(false)
+            dataStore.updateVideoDoubleTapToSeek(false)
+            dataStore.updateVideoLongPress2xSpeed(false)
+            dataStore.updateVideoDoubleTapToPause(false)
+            dataStore.updateVideoHorizontalSwipeSeek(false)
+            dataStore.updateVideoRightSwipeVolume(false)
+            dataStore.updateVideoLeftSwipeBrightness(false)
+            dataStore.updateAutoPlayNextVideo(false)
+            dataStore.updateEnablePipOnMinimize(false)
+            dataStore.updateVideoOrientationMode(VideoOrientationMode.LANDSCAPE)
 
-        val saved = dataStore.settingsFlow.first()
-        assertFalse(saved.autoPlayOnNextPrevious)
-        assertFalse(saved.videoDoubleTapToSeek)
-        assertFalse(saved.videoLongPress2xSpeed)
-        assertFalse(saved.videoDoubleTapToPause)
-        assertFalse(saved.videoHorizontalSwipeSeek)
-        assertFalse(saved.videoRightSwipeVolume)
-        assertFalse(saved.videoLeftSwipeBrightness)
-        assertFalse(saved.autoPlayNextVideo)
-        assertFalse(saved.enablePipOnMinimize)
-        assertEquals(VideoOrientationMode.LANDSCAPE, saved.videoOrientationMode)
+            val saved = dataStore.settingsFlow.first()
+            assertFalse(saved.autoPlayOnNextPrevious)
+            assertFalse(saved.videoDoubleTapToSeek)
+            assertFalse(saved.videoLongPress2xSpeed)
+            assertFalse(saved.videoDoubleTapToPause)
+            assertFalse(saved.videoHorizontalSwipeSeek)
+            assertFalse(saved.videoRightSwipeVolume)
+            assertFalse(saved.videoLeftSwipeBrightness)
+            assertFalse(saved.autoPlayNextVideo)
+            assertFalse(saved.enablePipOnMinimize)
+            assertEquals(VideoOrientationMode.LANDSCAPE, saved.videoOrientationMode)
 
-        val dto = BackupSettingsDto(
-            autoPlayOnNextPrevious = saved.autoPlayOnNextPrevious,
-            videoDoubleTapToSeek = saved.videoDoubleTapToSeek,
-            videoLongPress2xSpeed = saved.videoLongPress2xSpeed,
-            videoDoubleTapToPause = saved.videoDoubleTapToPause,
-            videoHorizontalSwipeSeek = saved.videoHorizontalSwipeSeek,
-            videoRightSwipeVolume = saved.videoRightSwipeVolume,
-            videoLeftSwipeBrightness = saved.videoLeftSwipeBrightness,
-            autoPlayNextVideo = saved.autoPlayNextVideo,
-            enablePipOnMinimize = saved.enablePipOnMinimize,
-            videoOrientationMode = saved.videoOrientationMode.name
-        )
-        val encoded = Json.encodeToString(dto)
-        val decoded = Json.decodeFromString<BackupSettingsDto>(encoded)
-        assertFalse(decoded.autoPlayOnNextPrevious)
-        assertFalse(decoded.videoDoubleTapToSeek)
-        assertFalse(decoded.videoLongPress2xSpeed)
-        assertFalse(decoded.videoDoubleTapToPause)
-        assertFalse(decoded.videoHorizontalSwipeSeek)
-        assertFalse(decoded.videoRightSwipeVolume)
-        assertFalse(decoded.videoLeftSwipeBrightness)
-        assertFalse(decoded.autoPlayNextVideo)
-        assertFalse(decoded.enablePipOnMinimize)
-        assertEquals(VideoOrientationMode.LANDSCAPE.name, decoded.videoOrientationMode)
+            val dto = BackupSettingsDto(
+                autoPlayOnNextPrevious = saved.autoPlayOnNextPrevious,
+                videoDoubleTapToSeek = saved.videoDoubleTapToSeek,
+                videoLongPress2xSpeed = saved.videoLongPress2xSpeed,
+                videoDoubleTapToPause = saved.videoDoubleTapToPause,
+                videoHorizontalSwipeSeek = saved.videoHorizontalSwipeSeek,
+                videoRightSwipeVolume = saved.videoRightSwipeVolume,
+                videoLeftSwipeBrightness = saved.videoLeftSwipeBrightness,
+                autoPlayNextVideo = saved.autoPlayNextVideo,
+                enablePipOnMinimize = saved.enablePipOnMinimize,
+                videoOrientationMode = saved.videoOrientationMode.name
+            )
+            val encoded = Json.encodeToString(dto)
+            val decoded = Json.decodeFromString<BackupSettingsDto>(encoded)
+            assertFalse(decoded.autoPlayOnNextPrevious)
+            assertFalse(decoded.videoDoubleTapToSeek)
+            assertFalse(decoded.videoLongPress2xSpeed)
+            assertFalse(decoded.videoDoubleTapToPause)
+            assertFalse(decoded.videoHorizontalSwipeSeek)
+            assertFalse(decoded.videoRightSwipeVolume)
+            assertFalse(decoded.videoLeftSwipeBrightness)
+            assertFalse(decoded.autoPlayNextVideo)
+            assertFalse(decoded.enablePipOnMinimize)
+            assertEquals(VideoOrientationMode.LANDSCAPE.name, decoded.videoOrientationMode)
+        } finally {
+            dataStore.restoreSettings(AppSettings())
+        }
     }
 
     @Test
@@ -260,7 +272,9 @@ class VideoFeaturesAndGesturesRobolectricTest {
         composeTestRule.onNodeWithTag("video_pip_on_minimize_switch").assertIsDisplayed().performClick()
 
         composeTestRule.onNodeWithTag("video_settings_list")
-            .performScrollToNode(hasTestTag("video_orientation_mode_portrait"))
+            .performScrollToNode(hasTestTag("video_orientation_mode_dropdown"))
+        composeTestRule.onNodeWithTag("video_orientation_mode_dropdown").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("video_orientation_mode_portrait").assertIsDisplayed().performClick()
 
         assertEquals(false, autoPlayNextToggled)
@@ -382,5 +396,107 @@ class VideoFeaturesAndGesturesRobolectricTest {
         assertTrue(fuzzySearchSettings("Auto-Play Next", entries).any { it.id == "video_playback" })
         // Subtitle-only terms should not match entries whose title lacks them
         assertFalse(fuzzySearchSettings("brightness", entries).any { it.id == "video_swipe_gestures" })
+    }
+
+    @Test
+    fun videoSortPreferenceAndFolderPathCachePersistAcrossSessions() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dataStore = SettingsDataStore(context)
+
+        try {
+            dataStore.updateVideoSort(VideoSortField.DURATION, SortDirection.ASCENDING)
+            val updated = dataStore.settingsFlow.first()
+            assertEquals(VideoSortField.DURATION, updated.videoSortField)
+            assertEquals(SortDirection.ASCENDING, updated.videoSortDirection)
+
+            val uri = "content://media/external/video/media/7788"
+            VideoScanner.recordVideoFolderPath(uri, "Movies/Action/2025/")
+            VideoScanner.flushFolderPathCache(context)
+            assertEquals("Movies/Action/2025", VideoScanner.resolveFolderPath(context, uri, "2025"))
+        } finally {
+            dataStore.restoreSettings(AppSettings())
+        }
+    }
+
+    @Test
+    fun videosScreenDisplaysTabsCountsWatchProgressSortOptionsAndPermissionState() {
+        val watchedVideo = VideoItem(
+            id = "v_watched",
+            contentUri = "content://media/external/video/media/101",
+            title = "Watched Clip",
+            durationMs = 100_000L,
+            width = 1920,
+            height = 1080,
+            sizeBytes = 8_000_000L,
+            mimeType = "video/mp4",
+            folderName = "Movies",
+            folderPath = "Movies/Action",
+            dateAddedSec = 200L,
+            lastPositionMs = 45_000L
+        )
+        val unwatchedVideo = VideoItem(
+            id = "v_fresh",
+            contentUri = "content://media/external/video/media/102",
+            title = "Fresh Clip",
+            durationMs = 60_000L,
+            width = 1280,
+            height = 720,
+            sizeBytes = 4_000_000L,
+            mimeType = "video/mp4",
+            folderName = "Movies",
+            folderPath = "Movies/Action",
+            dateAddedSec = 100L,
+            lastPositionMs = 0L
+        )
+        var grantedClicks = 0
+        var currentVideos by mutableStateOf(listOf(watchedVideo, unwatchedVideo))
+        var hasPerm by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            MikaTheme(settings = AppSettings()) {
+                VideosScreen(
+                    videos = currentVideos,
+                    currentVideoId = null,
+                    isPlaying = false,
+                    isLoading = false,
+                    sortField = VideoSortField.DATE_ADDED,
+                    sortDirection = SortDirection.DESCENDING,
+                    bottomNavVisible = true,
+                    onPlayVideo = {},
+                    onRemoveVideo = {},
+                    onSetSort = { _, _ -> },
+                    onRefresh = {},
+                    onOpenDrawer = {},
+                    onOpenSettings = {},
+                    hasStoragePermission = hasPerm,
+                    onRequestStoragePermission = { grantedClicks++ }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("videos_tab_0").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("videos_tab_1").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("videos_tab_2").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("videos_count_label").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("video_progress_v_watched").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("video_progress_v_fresh").assertDoesNotExist()
+
+        // Sort sheet shows the 4 video sort options
+        composeTestRule.onNodeWithTag("videos_sort_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Name").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Date added").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Size").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Duration").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Name").performClick()
+        composeTestRule.waitForIdle()
+
+        // Permission missing state
+        currentVideos = emptyList()
+        hasPerm = false
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag("videos_permission_button")[0].assertIsDisplayed().performClick()
+        assertEquals(1, grantedClicks)
     }
 }

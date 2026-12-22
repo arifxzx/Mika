@@ -27,8 +27,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import dev.sagor.mika.ui.components.MikaDropdownDivider
+import dev.sagor.mika.ui.components.MikaDropdownMenu
+import dev.sagor.mika.ui.components.MikaDropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -68,13 +70,17 @@ import dev.sagor.mika.model.SortDirection
 import dev.sagor.mika.model.SortField
 import dev.sagor.mika.model.TrackSwipeAction
 import dev.sagor.mika.model.VideoItem
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import dev.sagor.mika.ui.components.MikaAutoHideHeaderContainer
 import dev.sagor.mika.ui.components.MikaGlassSurface
+import dev.sagor.mika.ui.components.MikaGlobalHeader
 import dev.sagor.mika.ui.components.MikaSelectionTopBar
 import dev.sagor.mika.ui.components.MikaTooltipIconButton
 import dev.sagor.mika.ui.components.MikaVerticalFastScroller
 import dev.sagor.mika.ui.components.SongRow
-import dev.sagor.mika.ui.components.SortBottomSheet
+import dev.sagor.mika.ui.components.SongSortDropdownMenu
 import dev.sagor.mika.ui.components.TrackArtwork
+import dev.sagor.mika.ui.components.rememberMikaAutoHideHeaderState
 import dev.sagor.mika.ui.icons.MikaIcons
 import dev.sagor.mika.ui.theme.LocalMikaColors
 import dev.sagor.mika.ui.theme.LocalMikaHeadingFontFamily
@@ -218,14 +224,7 @@ fun FoldersScreen(
         VideoInfoDialog(video = target, onDismiss = { infoVideo = null })
     }
 
-    if (showInnerSortSheet) {
-        SortBottomSheet(
-            currentField = sortField,
-            currentDirection = sortDirection,
-            onSelect = onUpdateFolderSort,
-            onDismiss = { showInnerSortSheet = false }
-        )
-    }
+
 
     val rawAudioFolders = if (!enableFoldersHierarchy) {
         if (browserState.currentPath == null) allFolders else emptyList()
@@ -314,6 +313,11 @@ fun FoldersScreen(
         }
     }
 
+    val headerState = rememberMikaAutoHideHeaderState()
+    LaunchedEffect(isSelectionMode) {
+        if (isSelectionMode) headerState.show()
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -327,6 +331,7 @@ fun FoldersScreen(
                 )
             )
             .statusBarsPadding()
+            .nestedScroll(headerState.nestedScrollConnection)
             .testTag("folders_page_root")
     ) {
         if (isSelectionMode) {
@@ -345,84 +350,16 @@ fun FoldersScreen(
                 applyStatusBarsPadding = false
             )
         } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MikaTooltipIconButton(
-                    description = "Open navigation menu",
-                    onClick = onOpenDrawer,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("folders_drawer_button")
-                ) {
-                    Icon(
-                        imageVector = MikaIcons.DrawerMenu,
-                        contentDescription = "Open navigation menu",
-                        tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(mikaScaledIcon(24.dp))
-                    )
-                }
-                Text(
-                    text = "Folders",
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontFamily = LocalMikaHeadingFontFamily.current,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 22.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp)
+            MikaAutoHideHeaderContainer(state = headerState) {
+                MikaGlobalHeader(
+                    onOpenDrawer = onOpenDrawer,
+                    onOpenSearch = onOpenSearch,
+                    onOpenSettings = onOpenSettings,
+                    drawerButtonTestTag = "folders_drawer_button",
+                    searchButtonTestTag = "folders_top_search_button",
+                    settingsButtonTestTag = "folders_top_settings_button",
+                    searchDescription = "Search music"
                 )
-                MikaTooltipIconButton(
-                    description = "Search music",
-                    onClick = onOpenSearch,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("folders_top_search_button")
-                ) {
-                    Icon(
-                        imageVector = MikaIcons.Search,
-                        contentDescription = "Search music",
-                        tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(mikaScaledIcon(24.dp))
-                    )
-                }
-                if (showStatisticsFeature) {
-                    MikaTooltipIconButton(
-                        description = "Library statistics",
-                        onClick = onOpenStatistics,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("folders_top_stats_button")
-                    ) {
-                        Icon(
-                            imageVector = MikaIcons.Chart,
-                            contentDescription = "Library statistics",
-                            tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.size(mikaScaledIcon(24.dp))
-                        )
-                    }
-                }
-                MikaTooltipIconButton(
-                    description = "Settings",
-                    onClick = onOpenSettings,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("folders_top_settings_button")
-                ) {
-                    Icon(
-                        imageVector = MikaIcons.Settings,
-                        contentDescription = "Settings",
-                        tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(mikaScaledIcon(24.dp))
-                    )
-                }
             }
             Row(
                 modifier = Modifier
@@ -472,14 +409,14 @@ fun FoldersScreen(
 
                 Spacer(Modifier.weight(1f))
 
-                // Sort Pill [Title v]
+                // Sort Icon Button (icon only)
                 Box {
                     val sortLabel = when {
                         isInsideAudioFolder -> sortField.label
                         folderSortField == FolderSortField.NAME -> "Title"
                         else -> folderSortField.label
                     }
-                    Surface(
+                    IconButton(
                         onClick = {
                             if (isInsideAudioFolder) {
                                 showInnerSortSheet = true
@@ -487,30 +424,19 @@ fun FoldersScreen(
                                 showFolderSortMenu = true
                             }
                         },
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
-                        modifier = Modifier.testTag("folders_sort_btn")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("folders_sort_btn")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = sortLabel,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Icon(
-                                imageVector = if (folderSortDirection == SortDirection.ASCENDING) MikaIcons.ArrowDown else MikaIcons.ArrowUp,
-                                contentDescription = "Sort folders",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = MikaIcons.Sort,
+                            contentDescription = "Sort folders ($sortLabel)",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(21.dp)
+                        )
                     }
 
-                    DropdownMenu(
+                    MikaDropdownMenu(
                         expanded = showFolderSortMenu,
                         onDismissRequest = { showFolderSortMenu = false }
                     ) {
@@ -518,12 +444,11 @@ fun FoldersScreen(
                             .filter { enableFoldersHierarchy || it != FolderSortField.SUBFOLDER_COUNT }
                             .forEach { field ->
                             val active = folderSortField == field
-                            DropdownMenuItem(
+                            MikaDropdownMenuItem(
+                                selected = active,
                                 text = {
                                     Text(
-                                        text = if (field == FolderSortField.NAME) "Title" else field.label,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (active) accent else MaterialTheme.colorScheme.onSurface
+                                        text = if (field == FolderSortField.NAME) "Title" else field.label
                                     )
                                 },
                                 trailingIcon = if (active) {
@@ -552,6 +477,14 @@ fun FoldersScreen(
                             )
                         }
                     }
+
+                    SongSortDropdownMenu(
+                        expanded = showInnerSortSheet,
+                        onDismissRequest = { showInnerSortSheet = false },
+                        currentField = sortField,
+                        currentDirection = sortDirection,
+                        onSelect = onUpdateFolderSort
+                    )
                 }
 
                 // Filter & Actions Button
@@ -571,13 +504,14 @@ fun FoldersScreen(
                         )
                     }
 
-                    DropdownMenu(
+                    MikaDropdownMenu(
                         expanded = showFilterMenu,
                         onDismissRequest = { showFilterMenu = false }
                     ) {
                         FolderMediaFilter.entries.forEach { filter ->
                             val selected = mediaFilter == filter
-                            DropdownMenuItem(
+                            MikaDropdownMenuItem(
+                                selected = selected,
                                 leadingIcon = {
                                     Icon(
                                         imageVector = when (filter) {
@@ -591,11 +525,7 @@ fun FoldersScreen(
                                     )
                                 },
                                 text = {
-                                    Text(
-                                        text = "Show: ${filter.label}",
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) accent else MaterialTheme.colorScheme.onSurface
-                                    )
+                                    Text(text = "Show: ${filter.label}")
                                 },
                                 trailingIcon = if (selected) {
                                     { Icon(MikaIcons.Check, null, tint = accent, modifier = Modifier.size(16.dp)) }
@@ -607,9 +537,10 @@ fun FoldersScreen(
                                 }
                             )
                         }
-                        DropdownMenuItem(
+                        MikaDropdownDivider()
+                        MikaDropdownMenuItem(
                             leadingIcon = { Icon(MikaIcons.Search, null, modifier = Modifier.size(18.dp)) },
-                            text = { Text(if (searchExpanded) "Hide filter bar" else "Search folders", fontWeight = FontWeight.Medium) },
+                            text = { Text(if (searchExpanded) "Hide filter bar" else "Search folders") },
                             onClick = {
                                 showFilterMenu = false
                                 if (searchExpanded) {
@@ -620,17 +551,17 @@ fun FoldersScreen(
                                 }
                             }
                         )
-                        DropdownMenuItem(
+                        MikaDropdownMenuItem(
                             leadingIcon = { Icon(MikaIcons.Refresh, null, modifier = Modifier.size(18.dp)) },
-                            text = { Text("Rescan media", fontWeight = FontWeight.Medium) },
+                            text = { Text("Rescan media") },
                             onClick = {
                                 showFilterMenu = false
                                 onRefreshLibrary()
                             }
                         )
-                        DropdownMenuItem(
+                        MikaDropdownMenuItem(
                             leadingIcon = { Icon(MikaIcons.Settings, null, modifier = Modifier.size(18.dp)) },
-                            text = { Text("Folder settings", fontWeight = FontWeight.Medium) },
+                            text = { Text("Folder settings") },
                             onClick = {
                                 showFilterMenu = false
                                 onOpenSettings()
@@ -672,6 +603,12 @@ fun FoldersScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        val folderSearchFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+                        val folderKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                        LaunchedEffect(Unit) {
+                            runCatching { folderSearchFocus.requestFocus() }
+                            folderKeyboard?.show()
+                        }
                         BasicTextField(
                             value = folderQuery,
                             onValueChange = { folderQuery = it },
@@ -682,6 +619,7 @@ fun FoldersScreen(
                             cursorBrush = SolidColor(accent),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .focusRequester(folderSearchFocus)
                                 .testTag("folders_search_input")
                         )
                     }
@@ -991,7 +929,7 @@ fun FoldersScreen(
                                         Box {
                                             IconButton(
                                                 onClick = { showFolderMenu = true },
-                                                modifier = Modifier.size(44.dp)
+                                                modifier = Modifier.size(48.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = MikaIcons.MoreVert,
@@ -1000,11 +938,11 @@ fun FoldersScreen(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
-                                            DropdownMenu(
+                                            MikaDropdownMenu(
                                                 expanded = showFolderMenu,
                                                 onDismissRequest = { showFolderMenu = false }
                                             ) {
-                                                DropdownMenuItem(
+                                                MikaDropdownMenuItem(
                                                     leadingIcon = {
                                                         Icon(
                                                             imageVector = if (isPinned) MikaIcons.PinBold else MikaIcons.Pin,
@@ -1024,7 +962,7 @@ fun FoldersScreen(
                                                         onTogglePinFolder(folder.path)
                                                     }
                                                 )
-                                                DropdownMenuItem(
+                                                MikaDropdownMenuItem(
                                                     leadingIcon = { Icon(MikaIcons.PlayBold, null, modifier = Modifier.size(18.dp)) },
                                                     text = { Text("Play folder", fontWeight = FontWeight.Bold) },
                                                     onClick = {
@@ -1032,7 +970,7 @@ fun FoldersScreen(
                                                         onPlayFolderByPath(folder.path)
                                                     }
                                                 )
-                                                DropdownMenuItem(
+                                                MikaDropdownMenuItem(
                                                     leadingIcon = { Icon(MikaIcons.EyeSlash, null, modifier = Modifier.size(18.dp)) },
                                                     text = { Text("Exclude folder", fontWeight = FontWeight.Bold) },
                                                     onClick = {
@@ -1129,7 +1067,7 @@ fun FoldersScreen(
                                         Box {
                                             IconButton(
                                                 onClick = { showVidMenu = true },
-                                                modifier = Modifier.size(44.dp)
+                                                modifier = Modifier.size(48.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = MikaIcons.MoreVert,
@@ -1138,11 +1076,11 @@ fun FoldersScreen(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
-                                            DropdownMenu(
+                                            MikaDropdownMenu(
                                                 expanded = showVidMenu,
                                                 onDismissRequest = { showVidMenu = false }
                                             ) {
-                                                DropdownMenuItem(
+                                                MikaDropdownMenuItem(
                                                     leadingIcon = {
                                                         Icon(
                                                             imageVector = MikaIcons.Pin,
@@ -1162,7 +1100,7 @@ fun FoldersScreen(
                                                         onTogglePinFolder(videoPinKey)
                                                     }
                                                 )
-                                                DropdownMenuItem(
+                                                MikaDropdownMenuItem(
                                                     leadingIcon = { Icon(MikaIcons.PlayBold, null, modifier = Modifier.size(18.dp)) },
                                                     text = { Text("Open folder", fontWeight = FontWeight.Bold) },
                                                     onClick = {

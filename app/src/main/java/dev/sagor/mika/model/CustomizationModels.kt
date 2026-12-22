@@ -10,6 +10,12 @@ enum class CrossfadeStyle(val label: String) {
     SMOOTH("Smooth Curve")
 }
 
+enum class NotificationStyle(val label: String, val description: String) {
+    MEDIA_DEFAULT("Media Default", "Full system media notification with expanded controls"),
+    COMPACT("Compact", "Compact playback controls layout"),
+    MINIMAL("Minimal", "Clean essential transport actions only")
+}
+
 enum class BackgroundEffect(val label: String) {
     NONE("None"),
     AUTO_SEASON("Auto (Season)"),
@@ -59,13 +65,14 @@ enum class VisualizerStyle(val label: String) {
 enum class BottomNavDest(val label: String) {
     HOME("Home"),
     FOLDERS("Folders"),
-    LIBRARY("Library"),
-    PLAYLISTS("Playlist"),
-    VIDEOS("Videos")
+    LIBRARY("Tracks"),
+    PLAYLISTS("Playlists"),
+    VIDEOS("Videos"),
+    YOUTUBE("YouTube")
 }
 
 enum class BottomNavMode(val label: String, val description: String) {
-    DESTINATIONS("App Destinations", "Home, Folders, Library, Playlist & Videos bar"),
+    DESTINATIONS("App Destinations", "Home, Folders, Tracks, Playlists, Videos & YouTube bar"),
     LIBRARY_TABS("Library Tabs", "Use your Library tabs in the bottom bar")
 }
 
@@ -226,12 +233,14 @@ data class MiniPlayerConfig(
     val showProgressIndicator: Boolean = true,
     val showArtist: Boolean = true,
     val compactHeight: Boolean = false,
+    val heightDp: Int = 72,
     val swipeToChangeTrack: Boolean = true
 ) {
     fun sanitized(): MiniPlayerConfig = copy(
         cornerRadiusDp = cornerRadiusDp.coerceIn(0, 36),
         artworkSizeDp = artworkSizeDp.coerceIn(32, 80),
-        artworkCornerDp = artworkCornerDp.coerceIn(0, 32)
+        artworkCornerDp = artworkCornerDp.coerceIn(0, 32),
+        heightDp = heightDp.coerceIn(56, 112)
     )
 }
 
@@ -239,9 +248,9 @@ enum class SeekBarStyle(val label: String, val description: String) {
     SLEEK_CAPSULE("Sleek Capsule", "Gradient capsule track with glowing ring thumb"),
     WAVEFORM_BARS("Waveform Bars", "Audio spectrum bars lighting up along playback"),
     REAL_WAVEFORM("Track Waveform", "Actual audio peaks rendered across track"),
-    LIVE_FLOW_WAVEFORM("Live Flow Bars", "Poweramp-style bars flowing right to left"),
     WAVY_PULSE("Wavy Pulse", "Flowing sinusoidal progress wave & capsule thumb"),
-    MINIMAL_GLOW("Minimal Glow", "Razor-thin neon beam with crisp ring handle")
+    MINIMAL_GLOW("Minimal Glow", "Razor-thin neon beam with crisp ring handle"),
+    FLAT_CAPSULE("Split Capsule", "Flat rounded track with tall capsule thumb and clean gaps")
 }
 
 enum class PlaybackIconStyle(val label: String) {
@@ -270,21 +279,30 @@ enum class PlayingTrackHighlightStyle(val label: String, val description: String
 
 enum class StatsSectionId(val label: String) {
     OVERVIEW("Library Overview"),
-    FORMATS("Audio Formats"),
-    CHARTS("Activity Charts"),
-    MONTHS("Most Active Months"),
+    PULSE_STREAK_7D("7-Day Pulse & Streak"),
+    LISTENING_LEADERBOARD("Listening Leaderboard"),
     TOTAL_LISTENS("Total Listens"),
-    DAYS("Most Active Days"),
     LISTENING_CLOCK("Listening Clock"),
+    DAYS("Most Active Days"),
+    MONTHS("Most Active Months"),
+    CHARTS("Activity Charts"),
     HABITS("Listening Habits"),
+    DISCOVERY_CURATION("Discovery & Curation"),
+    GENRE_BREAKDOWN("Genre Breakdown"),
+    YEAR_DISTRIBUTION("Release Year Span"),
+    FORMATS("Audio Formats"),
+    CODEC_EFFICIENCY("Codec & Storage"),
     OBSESSION("Biggest Obsession"),
     DISCOVERIES("Fresh Discoveries"),
-    TOP_TRACKS("Top Tracks"),
-    MOST_PLAYED("Most Played"),
-    TOP_ARTISTS("Top Artists"),
-    COMPLETED_ALBUMS("Completed Albums"),
-    GENRE_BREAKDOWN("Genre Breakdown"),
-    YEAR_DISTRIBUTION("Release Year Span")
+    COMPLETED_ALBUMS("Completed Albums")
+}
+
+enum class SubpageHeaderStyle(val label: String) {
+    COMPACT("Compact"),
+    BANNER("Banner"),
+    HERO_BANNER("Hero Banner"),
+    LAYERED("Layered"),
+    BLUR_BACKDROP("Blur Backdrop")
 }
 
 enum class TrackSwipeAction(val label: String) {
@@ -324,7 +342,6 @@ enum class AppIconPreset(val label: String, val subtitle: String) {
     BOY("Mika Boy", "Main anime boy"),
     GIRL("Mika Girl", "Anime headphones"),
     BLACK("Mika Dark", "Dark M crest"),
-    BLUE("Sky Blue", "Blue gradient M"),
     MI("Ice Line", "Soft ice-blue M"),
     HEADPHONE_M("Mika Violet", "Neon purple M")
 }
@@ -347,8 +364,8 @@ enum class HomeSectionId(val label: String) {
 data class FullPlayerConfig(
     val vinylTurntableArtwork: Boolean = false,
     val immersiveArtworkBackdrop: Boolean = false,
-    val visualizerStyle: VisualizerStyle = VisualizerStyle.BARS,
-    val seekBarStyle: SeekBarStyle = SeekBarStyle.SLEEK_CAPSULE,
+    val visualizerStyle: VisualizerStyle = VisualizerStyle.WAVEFORM,
+    val seekBarStyle: SeekBarStyle = SeekBarStyle.REAL_WAVEFORM,
     val showSimpleLyricsInVisualizer: Boolean = false,
     val artworkCornerDp: Int = 12,
     val artworkBorderDp: Int = 2,
@@ -387,9 +404,58 @@ data class CacheBreakdown(
     val videoThumbBytes: Long = 0L,
     val waveformBytes: Long = 0L,
     val lyricsBytes: Long = 0L,
+    val youtubeImagesBytes: Long = 0L,
+    val youtubeMetadataBytes: Long = 0L,
     val metadataBytes: Long = 0L,
     val coilDiskBytes: Long = 0L
 ) {
+    val youtubeBytes: Long
+        get() = youtubeImagesBytes + youtubeMetadataBytes
+
     val totalBytes: Long
-        get() = artworkBytes + videoThumbBytes + waveformBytes + lyricsBytes + metadataBytes + coilDiskBytes
+        get() = artworkBytes + videoThumbBytes + waveformBytes + lyricsBytes + youtubeBytes + metadataBytes + coilDiskBytes
 }
+
+enum class NotificationActionButton(val label: String) {
+    FAVORITE("Favourite"),
+    STOP("Stop"),
+    STOP_AFTER_THIS_TRACK("Stop after this track"),
+    SHUFFLE("Shuffle"),
+    REPEAT_MODE("Repeat mode"),
+    SEEK_BACKWARD("Seek backward"),
+    SEEK_FORWARD("Seek forward"),
+    PREVIOUS_CHAPTER("Previous chapter"),
+    NEXT_CHAPTER("Next chapter"),
+    SLEEP_TIMER("Sleep timer"),
+    ADD_TO_PLAYLIST("Add to Playlist"),
+    ADD_BOOKMARK("Add bookmark")
+}
+
+val defaultNotificationCustomButtons: List<NotificationActionButton> = listOf(
+    NotificationActionButton.FAVORITE,
+    NotificationActionButton.STOP
+)
+
+enum class PipContentMode(val label: String) {
+    VIDEO("Video"),
+    LYRICS("Lyrics"),
+    ARTWORK("Artwork")
+}
+
+enum class LibraryFabAction(val label: String) {
+    NONE("None"),
+    PLAY("Play"),
+    SHUFFLE("Shuffle"),
+    PLAY_NEXT("Play Next"),
+    PLAY_LAST("Play Last"),
+    SEARCH("Search")
+}
+
+@Serializable
+@Immutable
+data class AudioBookmark(
+    val songId: Long,
+    val songTitle: String = "",
+    val positionMs: Long,
+    val createdAtMs: Long
+)

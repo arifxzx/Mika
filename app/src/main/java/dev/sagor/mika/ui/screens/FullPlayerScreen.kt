@@ -1,10 +1,16 @@
 package dev.sagor.mika.ui.screens
 
+import android.graphics.Bitmap
+import android.os.Build
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -39,25 +45,28 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +74,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import android.view.SurfaceView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -81,7 +91,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
@@ -95,8 +107,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -117,6 +132,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.palette.graphics.Palette
 import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
@@ -139,6 +155,9 @@ import dev.sagor.mika.model.VisualizerStyle
 import dev.sagor.mika.model.isVideoTrack
 import dev.sagor.mika.playback.AudioSpectrumAnalyzer
 import dev.sagor.mika.ui.components.FullscreenArtworkViewer
+import dev.sagor.mika.ui.components.MikaDropdownDivider
+import dev.sagor.mika.ui.components.MikaDropdownMenu
+import dev.sagor.mika.ui.components.MikaDropdownMenuItem
 import dev.sagor.mika.ui.components.MikaFavoriteHeartIcon
 import dev.sagor.mika.ui.components.MikaIconTooltip
 import dev.sagor.mika.ui.components.MikaSeekBar
@@ -217,7 +236,7 @@ fun FullPlayerScreen(
     onInspectArtworkDetails: suspend (Song) -> ArtworkDetails? = { null },
     onOpenSpeedPitch: () -> Unit,
     onResetSpeedPitch: () -> Unit = {},
-    onOpenEqualizer: () -> Unit,
+    onOpenEqualizer: () -> Unit = {},
     onResetEqualizer: () -> Unit = {},
     onOpenQueue: () -> Unit,
     onOpenSleepTimer: () -> Unit,
@@ -229,6 +248,7 @@ fun FullPlayerScreen(
     onMoreClick: (Song) -> Unit,
     settings: AppSettings = AppSettings(),
     onOpenPlayerBackground: () -> Unit = {},
+    onOpenPlayerEditing: () -> Unit = {},
     onShareSong: (Song) -> Unit = {},
     onOpenSoundControl: () -> Unit = onOpenSpeedPitch,
     onUpdateFullPlayerConfig: (FullPlayerConfig) -> Unit = {},
@@ -237,6 +257,9 @@ fun FullPlayerScreen(
     onDetachVideoSurface: (SurfaceView) -> Unit = {},
     onExpandVideoPlayer: (Song) -> Unit = {},
     onCopyOrMoveTrack: (Song) -> Unit = {},
+    isDesktopPane: Boolean = false,
+    onExpandToFullScreen: (() -> Unit)? = null,
+    attachVideoSurfaceWhenDesktopPane: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val song = playbackState.currentSong ?: return
@@ -269,7 +292,7 @@ fun FullPlayerScreen(
     val sliderDragFractionState = remember(song.id) { mutableStateOf<Float?>(null) }
     val isAppForeground = rememberIsAppForeground()
 
-    BackHandler(enabled = showLyricsMode) {
+    BackHandler(enabled = showLyricsMode && !isDesktopPane) {
         showLyricsMode = false
     }
 
@@ -303,7 +326,7 @@ fun FullPlayerScreen(
             ArtworkGestureAction.SPEED_PITCH -> onOpenSoundControl()
             ArtworkGestureAction.COPY_OR_MOVE -> onCopyOrMoveTrack(targetSong)
             ArtworkGestureAction.INFO -> onShowSongInfo(targetSong)
-            ArtworkGestureAction.EQUALIZER -> onOpenEqualizer()
+            ArtworkGestureAction.EQUALIZER -> onOpenSoundControl()
             ArtworkGestureAction.FAVORITE -> onToggleFavorite(targetSong.id)
             ArtworkGestureAction.SHARE -> onShareSong(targetSong)
             ArtworkGestureAction.SWITCH_TRACK -> {
@@ -327,19 +350,40 @@ fun FullPlayerScreen(
         label = "play_btn_scale"
     )
 
-    val baseDark = if (mikaColors.isDark) Color(0xFF0A0C10) else MaterialTheme.colorScheme.background
-    val dynamicStart = artworkAccentPair?.first ?: mikaColors.gradientStart
-    val dynamicEnd = artworkAccentPair?.second ?: mikaColors.gradientEnd
-    val bgBrush = if (mikaColors.applyGradientToFullPlayer) {
-        Brush.verticalGradient(
-            colors = listOf(
-                lerp(baseDark, dynamicStart, if (mikaColors.isDark) 0.72f else 0.28f),
-                lerp(baseDark, dynamicEnd, if (mikaColors.isDark) 0.42f else 0.16f),
-                baseDark
-            )
-        )
-    } else {
-        Brush.verticalGradient(listOf(baseDark, baseDark))
+    val baseDark = if (mikaColors.isDark) Color(0xFF090B10) else MaterialTheme.colorScheme.background
+    val targetDynamicStart = artworkAccentPair?.first ?: mikaColors.gradientStart
+    val targetDynamicEnd = artworkAccentPair?.second ?: mikaColors.gradientEnd
+    val dynamicStart by animateColorAsState(
+        targetValue = targetDynamicStart,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "full_player_grad_start"
+    )
+    val dynamicEnd by animateColorAsState(
+        targetValue = targetDynamicEnd,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "full_player_grad_end"
+    )
+    val dynamicMid = remember(dynamicStart, dynamicEnd) { lerp(dynamicStart, dynamicEnd, 0.52f) }
+    val bgBrush = remember(mikaColors.applyGradientToFullPlayer, mikaColors.isDark, baseDark, dynamicStart, dynamicMid, dynamicEnd) {
+        if (mikaColors.applyGradientToFullPlayer) {
+            if (mikaColors.isDark) {
+                Brush.verticalGradient(
+                    0.00f to lerp(baseDark, dynamicStart, 0.78f),
+                    0.34f to lerp(baseDark, dynamicMid, 0.54f),
+                    0.68f to lerp(baseDark, dynamicEnd, 0.28f),
+                    1.00f to lerp(baseDark, dynamicEnd, 0.08f)
+                )
+            } else {
+                Brush.verticalGradient(
+                    0.00f to lerp(baseDark, dynamicStart, 0.34f),
+                    0.36f to lerp(baseDark, dynamicMid, 0.20f),
+                    0.72f to lerp(baseDark, dynamicEnd, 0.09f),
+                    1.00f to baseDark
+                )
+            }
+        } else {
+            Brush.verticalGradient(listOf(baseDark, baseDark))
+        }
     }
 
     val fgPrimary = if (mikaColors.isDark) Color.White else MaterialTheme.colorScheme.onBackground
@@ -355,73 +399,105 @@ fun FullPlayerScreen(
         )
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var totalX = 0f
-                    var totalY = 0f
-                    var lockedVertical = false
-                    var lockedHorizontal = false
-                    var upwardTriggered = false
-                    val velocityTracker = VelocityTracker()
-                    velocityTracker.addPosition(down.uptimeMillis, down.position)
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            if (lockedVertical) {
-                                val rawVy = velocityTracker.calculateVelocity().y
-                                val effectiveVy = when {
-                                    totalY > 24f && rawVy < 320f -> 320f
-                                    else -> rawVy
+            .then(
+                if (!isDesktopPane) {
+                    Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var totalX = 0f
+                            var totalY = 0f
+                            var lockedVertical = false
+                            var lockedHorizontal = false
+                            var upwardTriggered = false
+                            val velocityTracker = VelocityTracker()
+                            velocityTracker.addPosition(down.uptimeMillis, down.position)
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    if (lockedVertical) {
+                                        val rawVy = velocityTracker.calculateVelocity().y
+                                        if (totalY < -85f && rawVy < -260f && !upwardTriggered) {
+                                            latestOpenQueue()
+                                        }
+                                        latestDragEnd(rawVy)
+                                    }
+                                    break
                                 }
-                                if (totalY < -85f && rawVy < -260f && !upwardTriggered) {
-                                    latestOpenQueue()
+                                if (change.isConsumed && !lockedVertical) {
+                                    break
                                 }
-                                latestDragEnd(effectiveVy)
-                            }
-                            break
-                        }
-                        if (change.isConsumed && !lockedVertical) {
-                            break
-                        }
-                        val delta = change.positionChange()
-                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        totalX += delta.x
-                        totalY += delta.y
-                        val slop = if (latestShowLyricsMode) viewConfiguration.touchSlop.coerceAtLeast(18f) else 8f
-                        if (!lockedVertical && !lockedHorizontal) {
-                            if (abs(totalY) > slop && abs(totalY) >= abs(totalX) * 0.85f) {
-                                lockedVertical = true
-                            } else if (abs(totalX) > 22f && abs(totalX) > abs(totalY)) {
-                                lockedHorizontal = true
-                            }
-                        }
-                        if (lockedVertical) {
-                            change.consume()
-                            if (totalY > 0f) {
-                                latestDragDelta(delta.y * 2.2f)
-                            } else if (totalY < -140f && !upwardTriggered) {
-                                upwardTriggered = true
-                                latestOpenQueue()
+                                val delta = change.positionChange()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                totalX += delta.x
+                                totalY += delta.y
+                                val slop = if (latestShowLyricsMode) viewConfiguration.touchSlop.coerceAtLeast(18f) else 10f
+                                if (!lockedVertical && !lockedHorizontal) {
+                                    if (abs(totalY) > slop && abs(totalY) >= abs(totalX) * 1.1f) {
+                                        lockedVertical = true
+                                    } else if (abs(totalX) > 22f && abs(totalX) > abs(totalY)) {
+                                        lockedHorizontal = true
+                                    }
+                                }
+                                if (lockedVertical) {
+                                    change.consume()
+                                    if (totalY > 0f || delta.y > 0f) {
+                                        latestDragDelta(delta.y)
+                                    } else if (totalY < -140f && !upwardTriggered) {
+                                        upwardTriggered = true
+                                        latestOpenQueue()
+                                    }
+                                }
                             }
                         }
                     }
+                } else {
+                    Modifier
                 }
-            }
-            .testTag("full_player_screen")
+            )
+            .testTag(if (isDesktopPane) "desktop_now_playing_player" else "full_player_screen")
     ) {
+        val paneMaxWidth = maxWidth
+        val paneMaxHeight = maxHeight
+        val widthScale = if (isDesktopPane) (paneMaxWidth / 390.dp).coerceIn(0.56f, 1.0f) else 1f
+        val heightScale = if (isDesktopPane) (paneMaxHeight / 740.dp).coerceIn(0.48f, 1.0f) else 1f
+        val paneScale = if (isDesktopPane) minOf(widthScale, heightScale) else 1f
+        val compactVertical = isDesktopPane && paneMaxHeight < 440.dp
+        val desktopMinRowHeight = if (compactVertical) 38.dp else 48.dp
+        val horizontalPad = if (isDesktopPane) (22.dp * widthScale).coerceIn(8.dp, 20.dp) else 22.dp
+        val quickActionPad = if (isDesktopPane) (26.dp * widthScale).coerceIn(4.dp, 22.dp) else 26.dp
+
         PlayerBackgroundLayer(
             song = song,
             settings = settings,
-            artworkAccentPair = artworkAccentPair,
+            artworkAccentPair = dynamicStart to dynamicEnd,
             baseBackgroundBrush = bgBrush,
             isExpanded = true,
             modifier = Modifier.fillMaxSize()
         )
+        if (mikaColors.applyGradientToFullPlayer && settings.playerBackgroundMode != dev.sagor.mika.model.PlayerBackgroundMode.NONE) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val center = Offset(size.width * 0.5f, size.height * 0.26f)
+                        val radius = (size.maxDimension * 0.68f).coerceAtLeast(1f)
+                        val washBrush = Brush.radialGradient(
+                            0.0f to dynamicStart.copy(alpha = if (mikaColors.isDark) 0.20f else 0.13f),
+                            0.52f to dynamicMid.copy(alpha = if (mikaColors.isDark) 0.08f else 0.05f),
+                            1.0f to Color.Transparent,
+                            center = center,
+                            radius = radius
+                        )
+                        onDrawBehind {
+                            drawRect(brush = washBrush)
+                        }
+                    }
+            )
+        }
 
         if (fpConfig.immersiveArtworkBackdrop) {
             TrackArtwork(
@@ -450,9 +526,19 @@ fun FullPlayerScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .widthIn(max = 580.dp)
+                .then(
+                    if (isDesktopPane) {
+                        Modifier.windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(
+                                WindowInsetsSides.Top + WindowInsetsSides.End
+                            )
+                        )
+                    } else {
+                        Modifier
+                            .statusBarsPadding()
+                            .widthIn(max = 580.dp)
+                    }
+                )
                 .align(Alignment.Center)
                 .padding(top = 4.dp, bottom = 0.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -461,23 +547,40 @@ fun FullPlayerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 22.dp),
+                    .padding(horizontal = horizontalPad),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                MikaTooltipIconButton(
-                    description = "Minimize player",
-                    onClick = onMinimize,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("full_player_minimize")
-                ) {
-                    Icon(
-                        imageVector = MikaIcons.ArrowDown,
-                        contentDescription = "Minimize player",
-                        tint = fgPrimary,
-                        modifier = Modifier.size(28.dp)
-                    )
+                if (isDesktopPane) {
+                    MikaTooltipIconButton(
+                        description = "Expand player",
+                        onClick = { onExpandToFullScreen?.invoke() },
+                        modifier = Modifier
+                            .size(if (compactVertical) 40.dp else 48.dp)
+                            .testTag("desktop_player_expand")
+                    ) {
+                        Icon(
+                            imageVector = MikaIcons.Fullscreen,
+                            contentDescription = "Expand player",
+                            tint = fgPrimary,
+                            modifier = Modifier.size((24.dp * paneScale).coerceIn(18.dp, 24.dp))
+                        )
+                    }
+                } else {
+                    MikaTooltipIconButton(
+                        description = "Minimize player",
+                        onClick = onMinimize,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("full_player_minimize")
+                    ) {
+                        Icon(
+                            imageVector = MikaIcons.ArrowDown,
+                            contentDescription = "Minimize player",
+                            tint = fgPrimary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 }
 
                 val queueCount = playbackState.queue.size.coerceAtLeast(1)
@@ -488,24 +591,66 @@ fun FullPlayerScreen(
                         .padding(horizontal = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    if (fpConfig.showQueuePosition) {
-                        Text(
-                            text = "$queueIndex/$queueCount",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = fgSecondary,
-                            modifier = Modifier.testTag("full_player_queue_position")
-                        )
-                    }
-                    if (fpConfig.showArtistInTopBar) {
-                        Text(
-                            text = song.artist.ifBlank { "Unknown Artist" },
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = fgPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (compactVertical) {
+                        val compactTopText = buildString {
+                            if (fpConfig.showQueuePosition) append("$queueIndex/$queueCount")
+                            if (fpConfig.showArtistInTopBar) {
+                                if (isNotEmpty()) append(" • ")
+                                append(song.artist.ifBlank { "Unknown Artist" })
+                            }
+                        }
+                        if (compactTopText.isNotEmpty()) {
+                            Text(
+                                text = compactTopText,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = (12f * paneScale).coerceIn(10f, 12f).sp,
+                                    lineHeight = 14.sp
+                                ),
+                                color = fgPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("full_player_queue_position")
+                            )
+                        }
+                    } else {
+                        if (fpConfig.showQueuePosition) {
+                            Text(
+                                text = "$queueIndex/$queueCount",
+                                style = if (isDesktopPane) {
+                                    MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = (12f * paneScale).coerceIn(10f, 12f).sp,
+                                        lineHeight = (14f * paneScale).coerceIn(12f, 15f).sp
+                                    )
+                                } else {
+                                    MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                color = fgSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("full_player_queue_position")
+                            )
+                        }
+                        if (fpConfig.showArtistInTopBar) {
+                            Text(
+                                text = song.artist.ifBlank { "Unknown Artist" },
+                                style = if (isDesktopPane) {
+                                    MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = (16f * paneScale).coerceIn(12f, 16f).sp,
+                                        lineHeight = (19f * paneScale).coerceIn(14f, 20f).sp
+                                    )
+                                } else {
+                                    MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                },
+                                color = fgPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     if (sleepTimerState.isActive) {
                         val label = if (sleepTimerState.stopAtEndOfTrack) {
@@ -516,7 +661,9 @@ fun FullPlayerScreen(
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = accent
+                            color = accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -524,38 +671,45 @@ fun FullPlayerScreen(
                 // Right circular translucent pill with three horizontal dots (SS1)
                 Box {
                     MikaIconTooltip(description = "Player menu") {
-                        Surface(
-                            onClick = { showOverflowMenu = true },
-                            shape = CircleShape,
-                            color = fgPrimary.copy(alpha = 0.14f),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("full_player_more_menu")
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(if (compactVertical) 40.dp else 48.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = MikaIcons.MoreVert,
-                                    contentDescription = "Player menu",
-                                    tint = if (sleepTimerState.isActive) accent else fgPrimary,
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .graphicsLayer { rotationZ = 90f }
-                                )
+                            Surface(
+                                onClick = { showOverflowMenu = true },
+                                shape = CircleShape,
+                                color = fgPrimary.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .size(
+                                        if (isDesktopPane) (44.dp * paneScale).coerceIn(34.dp, 44.dp) else 48.dp
+                                    )
+                                    .testTag("full_player_more_menu")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = MikaIcons.MoreVert,
+                                        contentDescription = "Player menu",
+                                        tint = if (sleepTimerState.isActive) accent else fgPrimary,
+                                        modifier = Modifier
+                                            .size(if (isDesktopPane) (22.dp * paneScale).coerceIn(16.dp, 22.dp) else 22.dp)
+                                            .graphicsLayer { rotationZ = 90f }
+                                    )
+                                }
                             }
                         }
                     }
 
-                    DropdownMenu(
+                    MikaDropdownMenu(
                         expanded = showOverflowMenu,
                         onDismissRequest = { showOverflowMenu = false }
                     ) {
-                        DropdownMenuItem(
+                        MikaDropdownMenuItem(
                             leadingIcon = {
                                 Icon(
                                     MikaIcons.Palette,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             },
                             text = { Text("Player Background", fontWeight = FontWeight.Bold) },
@@ -566,13 +720,31 @@ fun FullPlayerScreen(
                             modifier = Modifier.testTag("menu_player_background")
                         )
 
-                        DropdownMenuItem(
+                        MikaDropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    MikaIcons.StyleTune,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            text = { Text("Player Editing", fontWeight = FontWeight.Bold) },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenPlayerEditing()
+                            },
+                            modifier = Modifier.testTag("menu_player_editing")
+                        )
+
+                        MikaDropdownMenuItem(
+                            selected = sleepTimerState.isActive,
                             leadingIcon = {
                                 Icon(
                                     MikaIcons.SleepTimer,
                                     contentDescription = null,
                                     tint = if (sleepTimerState.isActive) accent else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             },
                             text = {
@@ -602,13 +774,14 @@ fun FullPlayerScreen(
                             modifier = Modifier.testTag("menu_sleep_timer")
                         )
 
-                        DropdownMenuItem(
+                        MikaDropdownMenuItem(
+                            selected = isCustomSpeedOrPitch,
                             leadingIcon = {
                                 Icon(
                                     MikaIcons.Speedometer,
                                     contentDescription = null,
                                     tint = if (isCustomSpeedOrPitch) accent else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             },
                             text = {
@@ -628,13 +801,14 @@ fun FullPlayerScreen(
                             modifier = Modifier.testTag("menu_speed_pitch")
                         )
 
-                        DropdownMenuItem(
+                        MikaDropdownMenuItem(
+                            selected = isFavorite,
                             leadingIcon = {
                                 Icon(
                                     if (isFavorite) MikaIcons.HeartBold else MikaIcons.HeartLinear,
                                     contentDescription = null,
                                     tint = if (isFavorite) accent else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             },
                             text = {
@@ -650,9 +824,9 @@ fun FullPlayerScreen(
                             modifier = Modifier.testTag("menu_toggle_favorite")
                         )
 
-                        DropdownMenuItem(
+                        MikaDropdownMenuItem(
                             leadingIcon = {
-                                Icon(MikaIcons.Lyrics, contentDescription = null, modifier = Modifier.size(22.dp))
+                                Icon(MikaIcons.Lyrics, contentDescription = null, modifier = Modifier.size(20.dp))
                             },
                             text = { Text("Full Lyrics Page", fontWeight = FontWeight.Bold) },
                             onClick = {
@@ -662,22 +836,11 @@ fun FullPlayerScreen(
                             modifier = Modifier.testTag("menu_full_lyrics")
                         )
 
-                        DropdownMenuItem(
-                            leadingIcon = {
-                                Icon(MikaIcons.Equalizer, contentDescription = null, modifier = Modifier.size(22.dp))
-                            },
-                            text = { Text("Equalizer & FX", fontWeight = FontWeight.Bold) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onOpenEqualizer()
-                            }
-                        )
+                        MikaDropdownDivider()
 
-                        HorizontalDivider()
-
-                        DropdownMenuItem(
+                        MikaDropdownMenuItem(
                             leadingIcon = {
-                                Icon(MikaIcons.TagEdit, contentDescription = null, modifier = Modifier.size(22.dp))
+                                Icon(MikaIcons.TagEdit, contentDescription = null, modifier = Modifier.size(20.dp))
                             },
                             text = { Text("Edit Tags & Cover", fontWeight = FontWeight.Bold) },
                             onClick = {
@@ -687,9 +850,9 @@ fun FullPlayerScreen(
                             modifier = Modifier.testTag("menu_edit_tags")
                         )
 
-                        DropdownMenuItem(
+                        MikaDropdownMenuItem(
                             leadingIcon = {
-                                Icon(MikaIcons.Mood, contentDescription = null, modifier = Modifier.size(22.dp))
+                                Icon(MikaIcons.Mood, contentDescription = null, modifier = Modifier.size(20.dp))
                             },
                             text = { Text("Mood & Rating", fontWeight = FontWeight.Bold) },
                             onClick = {
@@ -699,9 +862,9 @@ fun FullPlayerScreen(
                             modifier = Modifier.testTag("menu_rate_mood")
                         )
 
-                        DropdownMenuItem(
+                        MikaDropdownMenuItem(
                             leadingIcon = {
-                                Icon(MikaIcons.InfoCircle, contentDescription = null, modifier = Modifier.size(22.dp))
+                                Icon(MikaIcons.InfoCircle, contentDescription = null, modifier = Modifier.size(20.dp))
                             },
                             text = { Text("Song Actions & Info", fontWeight = FontWeight.Bold) },
                             onClick = {
@@ -718,18 +881,32 @@ fun FullPlayerScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 22.dp),
+                    .padding(horizontal = horizontalPad),
                 contentAlignment = Alignment.Center
             ) {
                 val artworkScale = fpConfig.artworkScale.coerceIn(0.60f, 1.15f)
                 val maxSquareSize = minOf(maxWidth, maxHeight) * 0.90f * artworkScale
-                val artworkBorderWidth = fpConfig.artworkBorderDp.dp
-                val artCorner = settings.cornerRadiusDp.coerceIn(6, 28).dp
+                val artworkBorderWidth = if (fpConfig.artworkBorderDp <= 0) 0.dp else 1.dp
+                val artCorner = (settings.cornerRadiusDp.coerceIn(6, 28) * if (isDesktopPane) paneScale else 1f)
+                    .coerceAtLeast(4f).dp
+                val glowElevation = if (isDesktopPane) (28.dp * paneScale).coerceIn(10.dp, 28.dp) else 28.dp
+                val fallbackShadow = if (isDesktopPane) (8.dp * paneScale).coerceIn(4.dp, 8.dp) else 8.dp
                 val parallaxOffsetState = rememberParallaxOffset(settings.enableParallaxEffect)
 
-                val glowPrimary = artworkAccentPair?.first ?: accent
-                val glowSecondary = artworkAccentPair?.second ?: secondaryAccent
+                val animatedGlowColor by rememberAnimatedArtworkGlowColor(
+                    song = song,
+                    fallbackAccent = accent
+                )
+                val isDarkTheme = mikaColors.isDark
+                val glowShadowOpacity = if (isDarkTheme) 0.56f else 0.28f
                 val borderColor = lerp(accent, fgPrimary, 0.35f)
+                val artworkBorderBrush = remember(isDarkTheme) {
+                    Brush.verticalGradient(
+                        0.0f to Color.White.copy(alpha = if (isDarkTheme) 0.35f else 0.40f),
+                        0.50f to Color.White.copy(alpha = if (isDarkTheme) 0.11f else 0.12f),
+                        1.0f to if (isDarkTheme) Color.White.copy(alpha = 0.04f) else Color.Black.copy(alpha = 0.04f)
+                    )
+                }
 
                 val vinylRotationState: State<Float>? = if (fpConfig.vinylTurntableArtwork && !song.isVideoTrack() && playbackState.isPlaying && isAppForeground) {
                     val inf = rememberInfiniteTransition(label = "vinyl_turntable_spin")
@@ -771,22 +948,65 @@ fun FullPlayerScreen(
                         label = "full_player_artwork_drag"
                     )
                     val dragRotationDeg = (animatedDragX / 42f).coerceIn(-6f, 6f)
+                    val dragScale = (1f - (abs(animatedDragX) / 960f)).coerceIn(0.86f, 1f)
                     val dragAlpha = (1f - (abs(animatedDragX) / 560f)).coerceIn(0.65f, 1f)
                     val containerMaxWidth = maxWidth
                     val containerMaxHeight = maxHeight
+
+                    val isVinylMode = fpConfig.vinylTurntableArtwork && !song.isVideoTrack()
+                    val videoRatioForGlow = playbackVideoAspectRatio.coerceIn(0.45f, 2.4f)
+                    val videoAvailW = containerMaxWidth * 0.92f * artworkScale
+                    val videoAvailH = containerMaxHeight * 0.92f * artworkScale
+                    val (videoGlowW, videoGlowH) = if (videoAvailW / videoRatioForGlow <= videoAvailH) {
+                        videoAvailW.coerceAtLeast(1.dp) to (videoAvailW / videoRatioForGlow).coerceAtLeast(1.dp)
+                    } else {
+                        (videoAvailH * videoRatioForGlow).coerceAtLeast(1.dp) to videoAvailH.coerceAtLeast(1.dp)
+                    }
+                    val videoGlowCorner = (minOf(videoGlowW, videoGlowH) * 0.10f).coerceAtLeast(6.dp)
+                    var actualRatioGlowSize by remember(song.id) {
+                        mutableStateOf<Triple<Dp, Dp, Dp>?>(null)
+                    }
+                    val glowWidth: Dp
+                    val glowHeight: Dp
+                    val glowCornerRadius: Dp
+                    when {
+                        song.isVideoTrack() -> {
+                            glowWidth = videoGlowW
+                            glowHeight = videoGlowH
+                            glowCornerRadius = videoGlowCorner
+                        }
+                        isVinylMode -> {
+                            glowWidth = maxSquareSize
+                            glowHeight = maxSquareSize
+                            glowCornerRadius = maxSquareSize / 2
+                        }
+                        settings.showActualArtworkRatio && actualRatioGlowSize != null -> {
+                            val measured = actualRatioGlowSize!!
+                            glowWidth = measured.first
+                            glowHeight = measured.second
+                            glowCornerRadius = measured.third
+                        }
+                        else -> {
+                            glowWidth = maxSquareSize
+                            glowHeight = maxSquareSize
+                            glowCornerRadius = artCorner
+                        }
+                    }
 
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        if (settings.enableGlowEffect) {
-                            ArtworkReactiveGlow(
-                                isPlaying = playbackState.isPlaying && isAppForeground,
-                                maxSquareSize = maxSquareSize,
-                                glowPrimary = glowPrimary,
-                                glowSecondary = glowSecondary
-                            )
-                        }
+                        ArtworkGlowAndBackdrop(
+                            glowColor = animatedGlowColor,
+                            isDark = isDarkTheme,
+                            enableReactivePulse = settings.enableGlowEffect,
+                            isPlaying = playbackState.isPlaying && isAppForeground,
+                            glowWidth = glowWidth,
+                            glowHeight = glowHeight,
+                            glowCornerRadius = glowCornerRadius,
+                            isCircle = isVinylMode
+                        )
 
                         AnimatedContent(
                             targetState = song,
@@ -794,20 +1014,26 @@ fun FullPlayerScreen(
                             transitionSpec = {
                                 val dir = if (swipeTransitionDirection > 0) 1 else -1
                                 val enterAnim = slideInHorizontally(
-                                    animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                                    animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
                                     initialOffsetX = { fullWidth ->
-                                        if (dir < 0) (fullWidth * 0.45f).toInt() else -(fullWidth * 0.45f).toInt()
+                                        if (dir < 0) (fullWidth * 0.78f).toInt() else -(fullWidth * 0.78f).toInt()
                                     }
-                                ) + fadeIn(animationSpec = tween(220)) +
-                                    scaleIn(initialScale = 0.92f, animationSpec = tween(260))
+                                ) + fadeIn(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)) +
+                                    scaleIn(
+                                        initialScale = 0.76f,
+                                        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                                    )
                                 val exitAnim = slideOutHorizontally(
-                                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                                    animationSpec = tween(durationMillis = 290, easing = FastOutSlowInEasing),
                                     targetOffsetX = { fullWidth ->
-                                        if (dir < 0) -(fullWidth * 0.45f).toInt() else (fullWidth * 0.45f).toInt()
+                                        if (dir < 0) -(fullWidth * 0.78f).toInt() else (fullWidth * 0.78f).toInt()
                                     }
-                                ) + fadeOut(animationSpec = tween(180)) +
-                                    scaleOut(targetScale = 0.92f, animationSpec = tween(240))
-                                enterAnim togetherWith exitAnim
+                                ) + fadeOut(animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)) +
+                                    scaleOut(
+                                        targetScale = 0.74f,
+                                        animationSpec = tween(durationMillis = 290, easing = FastOutSlowInEasing)
+                                    )
+                                (enterAnim togetherWith exitAnim) using SizeTransform(clip = false)
                             },
                             label = "full_player_artwork"
                         ) { activeSong ->
@@ -822,6 +1048,8 @@ fun FullPlayerScreen(
                                             val parallaxOffset = parallaxOffsetState.value
                                             translationX = parallaxOffset.x + animatedDragX
                                             translationY = parallaxOffset.y
+                                            scaleX = dragScale
+                                            scaleY = dragScale
                                             rotationZ = dragRotationDeg
                                             alpha = dragAlpha
                                         }
@@ -904,7 +1132,7 @@ fun FullPlayerScreen(
                                         )
                                         Box(
                                             modifier = Modifier
-                                                .size(20.dp)
+                                                .size(if (isDesktopPane) (20.dp * paneScale).coerceIn(10.dp, 20.dp) else 20.dp)
                                                 .clip(CircleShape)
                                                 .background(Color(0xFF0A0C10))
                                                 .border(2.dp, fgPrimary.copy(alpha = 0.75f), CircleShape)
@@ -922,7 +1150,6 @@ fun FullPlayerScreen(
                                 }
                                 val videoCorner = (minOf(fitW, fitH) * 0.10f).coerceAtLeast(6.dp)
                                 val videoShape = RoundedCornerShape(videoCorner)
-                                var heldSurface by remember(activeSong.id) { mutableStateOf<SurfaceView?>(null) }
 
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -932,12 +1159,28 @@ fun FullPlayerScreen(
                                             val parallaxOffset = parallaxOffsetState.value
                                             translationX = parallaxOffset.x + animatedDragX
                                             translationY = parallaxOffset.y
+                                            scaleX = dragScale
+                                            scaleY = dragScale
                                             rotationZ = dragRotationDeg
                                             alpha = dragAlpha
                                         }
-                                        .shadow(22.dp, videoShape)
+                                        .then(
+                                            artworkGlowShadowModifier(
+                                                shape = videoShape,
+                                                glowElevation = glowElevation,
+                                                fallbackShadow = fallbackShadow,
+                                                glowColor = animatedGlowColor,
+                                                glowAlpha = glowShadowOpacity
+                                            )
+                                        )
                                         .clip(videoShape)
-                                        .border(artworkBorderWidth, borderColor.copy(alpha = 0.9f), videoShape)
+                                        .then(
+                                            if (artworkBorderWidth > 0.dp) {
+                                                Modifier.border(artworkBorderWidth, artworkBorderBrush, videoShape)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .pointerInput(activeSong.id, settings.playerArtworkSwipeAction) {
                                             if (settings.playerArtworkSwipeAction != ArtworkGestureAction.NONE) {
                                                 detectHorizontalDragGestures(
@@ -974,47 +1217,60 @@ fun FullPlayerScreen(
                                         }
                                         .testTag("full_player_video_surface")
                                 ) {
-                                    AndroidView(
-                                        factory = { ctx ->
-                                            SurfaceView(ctx).apply {
-                                                setZOrderMediaOverlay(true)
-                                                holder.setKeepScreenOn(true)
-                                                heldSurface = this
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    DisposableEffect(heldSurface, activeSong.id) {
-                                        heldSurface?.let(onAttachVideoSurface)
-                                        onDispose {
-                                            heldSurface?.let(onDetachVideoSurface)
+                                    if (!isDesktopPane || attachVideoSurfaceWhenDesktopPane) {
+                                        androidx.compose.runtime.key(activeSong.id, isDesktopPane) {
+                                            AndroidView(
+                                                factory = { ctx ->
+                                                    SurfaceView(ctx).apply {
+                                                        holder.setKeepScreenOn(true)
+                                                        onAttachVideoSurface(this)
+                                                    }
+                                                },
+                                                update = { sv ->
+                                                    sv.holder.setKeepScreenOn(true)
+                                                },
+                                                onRelease = { sv ->
+                                                    sv.holder.setKeepScreenOn(false)
+                                                    onDetachVideoSurface(sv)
+                                                },
+                                                modifier = Modifier.fillMaxSize()
+                                            )
                                         }
+                                    } else {
+                                        TrackArtwork(
+                                            song = activeSong,
+                                            cornerRadius = videoCorner,
+                                            crossfade = false,
+                                            bitmapSizePx = 640,
+                                            preserveAspectRatio = true,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
                                     }
-                                    Surface(
-                                        onClick = { onExpandVideoPlayer(activeSong) },
-                                        shape = RoundedCornerShape(50),
-                                        color = Color.Black.copy(alpha = 0.52f),
+                                    Box(
+                                        contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(10.dp)
+                                            .padding(if (isDesktopPane) 4.dp else 6.dp)
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .clickable { onExpandVideoPlayer(activeSong) }
+                                            .semantics { contentDescription = "Open video player" }
                                             .testTag("full_player_expand_video_btn")
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color.Black.copy(alpha = 0.56f),
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                            modifier = Modifier.size(if (isDesktopPane) 30.dp else 34.dp)
                                         ) {
-                                            Icon(
-                                                imageVector = MikaIcons.Fullscreen,
-                                                contentDescription = "Expand video",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Text(
-                                                text = "Double-tap",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = Color.White
-                                            )
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = MikaIcons.Fullscreen,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(if (isDesktopPane) 16.dp else 18.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1037,27 +1293,13 @@ fun FullPlayerScreen(
                                         activeSong.artworkExtracted,
                                         activeSong.hasArtwork
                                     ) {
-                                        val cachedFile = if (activeSong.isVideoTrack()) {
-                                            dev.sagor.mika.media.VideoScanner.getValidCachedThumbnailFile(context, activeSong.contentUri)
-                                        } else if (activeSong.artworkExtracted && activeSong.hasArtwork && trackKey.isNotBlank()) {
-                                            PerTrackArtworkCache.fullArtworkFileIfExists(context, trackKey)
-                                                ?: PerTrackArtworkCache.thumbArtworkFileIfExists(context, trackKey)
-                                        } else {
-                                            null
-                                        }
-                                        ImageRequest.Builder(context)
-                                            .data(cachedFile ?: activeSong.toArtworkRequest())
-                                            .allowHardware(false)
-                                            .diskCachePolicy(
-                                                if (cachedFile != null || activeSong.isVideoTrack()) {
-                                                    coil.request.CachePolicy.DISABLED
-                                                } else {
-                                                    coil.request.CachePolicy.ENABLED
-                                                }
-                                            )
-                                            .size(CoilSize(720, 720))
-                                            .crossfade(true)
-                                            .build()
+                                        ArtworkManager.buildSongArtworkRequest(
+                                            context = context,
+                                            song = activeSong,
+                                            targetDim = PerTrackArtworkCache.FULL_MAX_DIM_PX,
+                                            groupByAlbum = false,
+                                            crossfade = true
+                                        )
                                     }
                                     val painter = rememberAsyncImagePainter(model = imageRequest)
                                     val isPainterReady = painter.state is AsyncImagePainter.State.Success
@@ -1082,6 +1324,11 @@ fun FullPlayerScreen(
                                     val maxAllowedCorner = (minOf(fitW, fitH) * 0.45f).coerceAtLeast(4.dp)
                                     val adaptiveCorner = (minOf(fitW, fitH) * 0.10f).coerceIn(4.dp, maxAllowedCorner)
                                     val fittedShape = RoundedCornerShape(adaptiveCorner)
+                                    LaunchedEffect(activeSong.id, song.id, fitW, fitH, adaptiveCorner) {
+                                        if (activeSong.id == song.id) {
+                                            actualRatioGlowSize = Triple(fitW, fitH, adaptiveCorner)
+                                        }
+                                    }
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
@@ -1090,12 +1337,28 @@ fun FullPlayerScreen(
                                                 val parallaxOffset = parallaxOffsetState.value
                                                 translationX = parallaxOffset.x + animatedDragX
                                                 translationY = parallaxOffset.y
+                                                scaleX = dragScale
+                                                scaleY = dragScale
                                                 rotationZ = dragRotationDeg
                                                 alpha = dragAlpha
                                             }
-                                            .shadow(22.dp, fittedShape)
+                                            .then(
+                                                artworkGlowShadowModifier(
+                                                    shape = fittedShape,
+                                                    glowElevation = glowElevation,
+                                                    fallbackShadow = fallbackShadow,
+                                                    glowColor = animatedGlowColor,
+                                                    glowAlpha = glowShadowOpacity
+                                                )
+                                            )
                                             .clip(fittedShape)
-                                            .border(artworkBorderWidth, borderColor.copy(alpha = 0.9f), fittedShape)
+                                            .then(
+                                                if (artworkBorderWidth > 0.dp) {
+                                                    Modifier.border(artworkBorderWidth, artworkBorderBrush, fittedShape)
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
                                             .pointerInput(activeSong.id, settings.playerArtworkSwipeAction) {
                                                 if (settings.playerArtworkSwipeAction != ArtworkGestureAction.NONE) {
                                                     detectHorizontalDragGestures(
@@ -1164,12 +1427,28 @@ fun FullPlayerScreen(
                                                 val parallaxOffset = parallaxOffsetState.value
                                                 translationX = parallaxOffset.x + animatedDragX
                                                 translationY = parallaxOffset.y
+                                                scaleX = dragScale
+                                                scaleY = dragScale
                                                 rotationZ = dragRotationDeg
                                                 alpha = dragAlpha
                                             }
-                                            .shadow(22.dp, RoundedCornerShape(artCorner))
+                                            .then(
+                                                artworkGlowShadowModifier(
+                                                    shape = RoundedCornerShape(artCorner),
+                                                    glowElevation = glowElevation,
+                                                    fallbackShadow = fallbackShadow,
+                                                    glowColor = animatedGlowColor,
+                                                    glowAlpha = glowShadowOpacity
+                                                )
+                                            )
                                             .clip(RoundedCornerShape(artCorner))
-                                            .border(artworkBorderWidth, borderColor.copy(alpha = 0.9f), RoundedCornerShape(artCorner))
+                                            .then(
+                                                if (artworkBorderWidth > 0.dp) {
+                                                    Modifier.border(artworkBorderWidth, artworkBorderBrush, RoundedCornerShape(artCorner))
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
                                             .pointerInput(activeSong.id, settings.playerArtworkSwipeAction) {
                                                 if (settings.playerArtworkSwipeAction != ArtworkGestureAction.NONE) {
                                                     detectHorizontalDragGestures(
@@ -1227,28 +1506,43 @@ fun FullPlayerScreen(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(if (isDesktopPane) (10.dp * heightScale).coerceIn(4.dp, 10.dp) else 10.dp))
 
             // Title & Artist Metadata Row
             val alignCenter = fpConfig.centerMetadata
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 22.dp),
+                    .padding(horizontal = horizontalPad),
                 horizontalAlignment = if (alignCenter) Alignment.CenterHorizontally else Alignment.Start
             ) {
                 Text(
                     text = song.title,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    style = if (isDesktopPane) {
+                        MaterialTheme.typography.headlineSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = (22f * paneScale).coerceIn(14f, 22f).sp,
+                            lineHeight = (27f * paneScale).coerceIn(18f, 27f).sp
+                        )
+                    } else {
+                        MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                    },
                     color = fgPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = if (alignCenter) TextAlign.Center else TextAlign.Start
                 )
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(if (isDesktopPane) 2.dp else 3.dp))
                 Text(
                     text = Formatters.formatArtistAndAlbum(song.artist, song.album),
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = if (isDesktopPane) {
+                        MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = (14f * paneScale).coerceIn(11f, 14f).sp,
+                            lineHeight = (18f * paneScale).coerceIn(13f, 18f).sp
+                        )
+                    } else {
+                        MaterialTheme.typography.bodyMedium
+                    },
                     color = fgSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1257,14 +1551,32 @@ fun FullPlayerScreen(
             }
 
             if (fpConfig.showQuickActionsRow) {
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(if (compactVertical) 2.dp else if (isDesktopPane) (16.dp * heightScale).coerceIn(4.dp, 14.dp) else 16.dp))
 
-                // 5-Icon Quick Action Row: Mood & Rate > Equalizer > Play Mode > Speed controller > Like button
+                // 5-Icon Quick Action Row: Mood & Rate > Sleep Timer > Play Mode > Speed controller > Like button
                 val hasMarks = song.rating > 0 || song.mood.isNotBlank()
+                val quickIconSize = mikaScaledIcon(
+                    if (isDesktopPane) (24.dp * paneScale).coerceIn(17.dp, 24.dp) else 24.dp
+                )
+                val quickHeartSize = mikaScaledIcon(
+                    if (isDesktopPane) (26.dp * paneScale).coerceIn(18.dp, 26.dp) else 26.dp
+                )
+                val quickActionItemModifier: (String) -> Modifier = { tag ->
+                    if (isDesktopPane) {
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = desktopMinRowHeight)
+                            .testTag(tag)
+                    } else {
+                        Modifier
+                            .size(48.dp)
+                            .testTag(tag)
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 26.dp)
+                        .padding(horizontal = quickActionPad)
                         .testTag("full_player_quick_actions"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -1272,59 +1584,27 @@ fun FullPlayerScreen(
                     MikaTooltipIconButton(
                         description = "Mood and rate",
                         onClick = { onRateAndMood(song) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("full_player_quick_mood")
+                        modifier = quickActionItemModifier("full_player_quick_mood")
                     ) {
                         Icon(
                             imageVector = if (song.rating > 0) MikaIcons.StarFilled else MikaIcons.Mood,
                             contentDescription = "Mood and rate",
                             tint = if (hasMarks) accent else fgSecondary,
-                            modifier = Modifier.size(mikaScaledIcon(24.dp))
+                            modifier = Modifier.size(quickIconSize)
                         )
                     }
 
-                    MikaIconTooltip(
-                        description = if (sleepTimerState.isActive) {
-                            "Sleep timer (double-tap to cancel)"
-                        } else {
-                            "Sleep timer"
-                        }
+                    MikaTooltipIconButton(
+                        description = if (sleepTimerState.isActive) "Sleep timer (Active)" else "Sleep timer",
+                        onClick = onOpenSleepTimer,
+                        modifier = quickActionItemModifier("full_player_quick_sleep_timer")
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .semantics { contentDescription = "Sleep timer" }
-                                .combinedClickable(
-                                    onClick = onOpenSleepTimer,
-                                    onDoubleClick = {
-                                        if (sleepTimerState.isActive) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onCancelSleepTimer()
-                                        }
-                                    }
-                                )
-                                .testTag("full_player_quick_sleep_timer")
-                        ) {
-                            Icon(
-                                imageVector = MikaIcons.SleepTimer,
-                                contentDescription = "Sleep timer",
-                                tint = if (sleepTimerState.isActive) accent else fgSecondary,
-                                modifier = Modifier.size(mikaScaledIcon(24.dp))
-                            )
-                            if (sleepTimerState.isActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 7.dp, end = 7.dp)
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(accent)
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = MikaIcons.SleepTimer,
+                            contentDescription = if (sleepTimerState.isActive) "Sleep timer active" else "Sleep timer",
+                            tint = if (sleepTimerState.isActive) accent else fgSecondary,
+                            modifier = Modifier.size(quickIconSize)
+                        )
                     }
 
                     if (fpConfig.showShuffleRepeat) {
@@ -1340,11 +1620,22 @@ fun FullPlayerScreen(
                             accent
                         }
 
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = if (isDesktopPane) Modifier.weight(1f) else Modifier
+                        ) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(48.dp)
+                                    .then(
+                                        if (isDesktopPane) {
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = desktopMinRowHeight)
+                                        } else {
+                                            Modifier.size(48.dp)
+                                        }
+                                    )
                                     .clip(CircleShape)
                                     .semantics { contentDescription = playModeDesc }
                                     .combinedClickable(
@@ -1383,7 +1674,7 @@ fun FullPlayerScreen(
                                             imageVector = MikaIcons.RepeatOne,
                                             contentDescription = playModeDesc,
                                             tint = playModeTint,
-                                            modifier = Modifier.size(mikaScaledIcon(24.dp))
+                                            modifier = Modifier.size(quickIconSize)
                                         )
                                     }
                                     currentPlayMode == PlayMode.REPEAT_ALL_SHUFFLE -> {
@@ -1391,7 +1682,7 @@ fun FullPlayerScreen(
                                             imageVector = MikaIcons.Shuffle,
                                             contentDescription = playModeDesc,
                                             tint = playModeTint,
-                                            modifier = Modifier.size(mikaScaledIcon(24.dp))
+                                            modifier = Modifier.size(quickIconSize)
                                         )
                                     }
                                     currentPlayMode == PlayMode.REPEAT_ALL_QUEUE -> {
@@ -1399,7 +1690,7 @@ fun FullPlayerScreen(
                                             imageVector = MikaIcons.Repeat,
                                             contentDescription = playModeDesc,
                                             tint = playModeTint,
-                                            modifier = Modifier.size(mikaScaledIcon(24.dp))
+                                            modifier = Modifier.size(quickIconSize)
                                         )
                                     }
                                     else -> {
@@ -1408,14 +1699,14 @@ fun FullPlayerScreen(
                                                 imageVector = MikaIcons.Repeat,
                                                 contentDescription = playModeDesc,
                                                 tint = playModeTint,
-                                                modifier = Modifier.size(mikaScaledIcon(24.dp))
+                                                modifier = Modifier.size(quickIconSize)
                                             )
                                             Icon(
                                                 imageVector = MikaIcons.Remove,
                                                 contentDescription = null,
                                                 tint = playModeTint,
                                                 modifier = Modifier
-                                                    .size(10.dp)
+                                                    .size(if (isDesktopPane) (10.dp * paneScale).coerceIn(7.dp, 10.dp) else 10.dp)
                                                     .align(Alignment.Center)
                                             )
                                         }
@@ -1442,23 +1733,17 @@ fun FullPlayerScreen(
                                 }
                             }
 
-                            DropdownMenu(
+                            MikaDropdownMenu(
                                 expanded = showRepeatPopup,
                                 onDismissRequest = { showRepeatPopup = false },
-                                shape = RoundedCornerShape(24.dp),
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(
-                                    1.dp,
-                                    mikaColors.glassBorder.copy(alpha = 0.85f)
-                                ),
-                                tonalElevation = 6.dp,
-                                shadowElevation = 20.dp
+                                minWidth = 232.dp,
+                                maxWidth = 268.dp,
+                                shape = RoundedCornerShape(18.dp),
+                                contentPadding = PaddingValues(6.dp),
+                                modifier = Modifier.testTag("repeat_popup_menu")
                             ) {
-                                val activeContainer = accent.copy(alpha = 0.14f)
-                                val activeBorder = accent.copy(alpha = 0.45f)
                                 val itemTextColor = MaterialTheme.colorScheme.onSurface
                                 val itemSubColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                val inactiveIconBg = MaterialTheme.colorScheme.surfaceContainerHighest
                                 val isStopLastActive = playbackState.repeatMode == RepeatMode.OFF &&
                                     playbackState.remainingTrackRepeats == 0
                                 val isCurrentTrackActive = playbackState.repeatMode == RepeatMode.ONE &&
@@ -1471,439 +1756,319 @@ fun FullPlayerScreen(
                                     playbackState.shuffleEnabled &&
                                     playbackState.remainingTrackRepeats == 0
 
-                                val activeBadgeText = when {
-                                    isMoreTimesActive -> "${playbackState.remainingTrackRepeats}×"
-                                    isCurrentTrackActive -> "1×"
-                                    isAllShuffleActive -> "SHUF"
-                                    isAllQueueActive -> "ALL"
-                                    else -> "OFF"
-                                }
-
                                 @Composable
-                                fun RepeatSelectionIndicator(selected: Boolean) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(if (selected) accent else Color.Transparent)
-                                            .then(
-                                                if (!selected) {
-                                                    Modifier.border(
-                                                        1.5.dp,
-                                                        itemSubColor.copy(alpha = 0.35f),
-                                                        CircleShape
-                                                    )
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
-                                    ) {
-                                        if (selected) {
+                                fun RepeatCheck(selected: Boolean): (@Composable () -> Unit)? = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = MikaIcons.Check,
+                                            contentDescription = "Selected",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null
+
+                                MikaDropdownMenuItem(
+                                    selected = isStopLastActive,
+                                    leadingIcon = {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(18.dp)) {
                                             Icon(
-                                                imageVector = MikaIcons.Check,
-                                                contentDescription = "Selected",
-                                                tint = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(12.dp)
+                                                imageVector = MikaIcons.Repeat,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                            Icon(
+                                                imageVector = MikaIcons.Remove,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(7.dp)
                                             )
                                         }
-                                    }
-                                }
+                                    },
+                                    text = {
+                                        Text(
+                                            text = "Stop on Last Track",
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    trailingIcon = RepeatCheck(isStopLastActive),
+                                    onClick = {
+                                        showRepeatPopup = false
+                                        onSetRepeatStopOnLastTrack()
+                                    },
+                                    modifier = Modifier.testTag("repeat_option_stop_last")
+                                )
 
-                                @Composable
-                                fun RepeatOptionCard(
-                                    label: String,
-                                    selected: Boolean,
-                                    testTagName: String,
-                                    onClick: () -> Unit,
-                                    leadingContent: @Composable () -> Unit
-                                ) {
-                                    Surface(
-                                        onClick = onClick,
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (selected) activeContainer else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (selected) activeBorder else mikaColors.glassBorder.copy(alpha = 0.35f)
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .testTag(testTagName)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(34.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(
-                                                        if (selected) accent.copy(alpha = 0.22f) else inactiveIconBg
-                                                    )
-                                            ) {
-                                                leadingContent()
-                                            }
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
-                                                ),
-                                                color = if (selected) accent else itemTextColor,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            RepeatSelectionIndicator(selected = selected)
-                                        }
-                                    }
-                                }
+                                MikaDropdownMenuItem(
+                                    selected = isCurrentTrackActive,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = MikaIcons.RepeatOne,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    },
+                                    text = {
+                                        Text(
+                                            text = "Repeat Current Track",
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    trailingIcon = RepeatCheck(isCurrentTrackActive),
+                                    onClick = {
+                                        showRepeatPopup = false
+                                        onSetRepeatCurrentTrack()
+                                    },
+                                    modifier = Modifier.testTag("repeat_option_current_track")
+                                )
+
+                                MikaDropdownDivider()
 
                                 Column(
                                     modifier = Modifier
-                                        .widthIn(min = 286.dp, max = 312.dp)
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                        .testTag("repeat_popup_menu"),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (isMoreTimesActive) accent.copy(alpha = 0.12f)
+                                            else Color.Transparent
+                                        )
+                                        .padding(bottom = 2.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 4.dp, vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    showRepeatPopup = false
+                                                    onSetRepeatForMoreTimes(repeatMoreCount)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                .testTag("repeat_option_more_times"),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = MikaIcons.Repeat,
+                                                contentDescription = null,
+                                                tint = if (isMoreTimesActive) accent else itemSubColor,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                            Text(
+                                                text = "Repeat ${repeatMoreCount}×",
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = if (isMoreTimesActive) FontWeight.Bold else FontWeight.Medium
+                                                ),
+                                                color = if (isMoreTimesActive) accent else itemTextColor,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             Box(
                                                 contentAlignment = Alignment.Center,
                                                 modifier = Modifier
-                                                    .size(26.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(accent.copy(alpha = 0.16f))
-                                            ) {
-                                                Icon(
-                                                    imageVector = MikaIcons.Repeat,
-                                                    contentDescription = null,
-                                                    tint = accent,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                            }
-                                            Text(
-                                                text = "Repeat Mode",
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = itemTextColor
-                                            )
-                                        }
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = activeContainer,
-                                            border = BorderStroke(1.dp, activeBorder)
-                                        ) {
-                                            Text(
-                                                text = activeBadgeText,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 10.sp
-                                                ),
-                                                color = accent,
-                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
-
-                                    HorizontalDivider(
-                                        color = mikaColors.glassBorder.copy(alpha = 0.55f),
-                                        modifier = Modifier.padding(bottom = 2.dp)
-                                    )
-
-                                    RepeatOptionCard(
-                                        label = "Stop on Last Track",
-                                        selected = isStopLastActive,
-                                        testTagName = "repeat_option_stop_last",
-                                        onClick = {
-                                            showRepeatPopup = false
-                                            onSetRepeatStopOnLastTrack()
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = MikaIcons.Repeat,
-                                            contentDescription = null,
-                                            tint = if (isStopLastActive) accent else itemSubColor,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Icon(
-                                            imageVector = MikaIcons.Remove,
-                                            contentDescription = null,
-                                            tint = if (isStopLastActive) accent else itemTextColor,
-                                            modifier = Modifier.size(8.dp)
-                                        )
-                                    }
-
-                                    RepeatOptionCard(
-                                        label = "Repeat Current Track",
-                                        selected = isCurrentTrackActive,
-                                        testTagName = "repeat_option_current_track",
-                                        onClick = {
-                                            showRepeatPopup = false
-                                            onSetRepeatCurrentTrack()
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = MikaIcons.RepeatOne,
-                                            contentDescription = null,
-                                            tint = if (isCurrentTrackActive) accent else itemSubColor,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isMoreTimesActive) activeContainer else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (isMoreTimesActive) activeBorder else mikaColors.glassBorder.copy(alpha = 0.35f)
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.fillMaxWidth()) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 50.dp)
+                                                    .minimumInteractiveComponentSize()
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
                                                     .clickable {
-                                                        showRepeatPopup = false
-                                                        onSetRepeatForMoreTimes(repeatMoreCount)
+                                                        repeatMoreCount = (repeatMoreCount - 1).coerceAtLeast(1)
                                                     }
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                                                    .testTag("repeat_option_more_times"),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    .testTag("repeat_more_decrement")
                                             ) {
-                                                Box(
-                                                    contentAlignment = Alignment.Center,
-                                                    modifier = Modifier
-                                                        .size(34.dp)
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(if (isMoreTimesActive) accent.copy(alpha = 0.22f) else inactiveIconBg)
-                                                        .border(
-                                                            1.2.dp,
-                                                            if (isMoreTimesActive) accent else itemSubColor.copy(alpha = 0.45f),
-                                                            RoundedCornerShape(10.dp)
-                                                        )
-                                                ) {
-                                                    Text(
-                                                        text = "${repeatMoreCount}×",
-                                                        style = MaterialTheme.typography.labelSmall.copy(
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontSize = 11.sp
-                                                        ),
-                                                        color = if (isMoreTimesActive) accent else itemTextColor
-                                                    )
-                                                }
-                                                Text(
-                                                    text = "Repeat for $repeatMoreCount more ${if (repeatMoreCount == 1) "time" else "times"}",
-                                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                                        fontWeight = if (isMoreTimesActive) FontWeight.Bold else FontWeight.SemiBold
-                                                    ),
-                                                    color = if (isMoreTimesActive) accent else itemTextColor,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
-                                                )
                                                 Surface(
-                                                    shape = RoundedCornerShape(50),
-                                                    color = inactiveIconBg,
-                                                    border = BorderStroke(1.dp, mikaColors.glassBorder.copy(alpha = 0.8f))
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                    modifier = Modifier.size(28.dp)
                                                 ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Box(
-                                                            contentAlignment = Alignment.Center,
-                                                            modifier = Modifier
-                                                                .size(width = 34.dp, height = 32.dp)
-                                                                .clip(CircleShape)
-                                                                .clickable {
-                                                                    repeatMoreCount = (repeatMoreCount - 1).coerceAtLeast(1)
-                                                                }
-                                                                .testTag("repeat_more_decrement")
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = MikaIcons.Remove,
-                                                                contentDescription = "Decrease repeat count",
-                                                                tint = itemTextColor,
-                                                                modifier = Modifier.size(14.dp)
-                                                            )
-                                                        }
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .width(1.dp)
-                                                                .height(16.dp)
-                                                                .background(mikaColors.glassBorder.copy(alpha = 0.65f))
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = MikaIcons.Remove,
+                                                            contentDescription = "Decrease repeat count",
+                                                            tint = itemTextColor,
+                                                            modifier = Modifier.size(13.dp)
                                                         )
-                                                        Box(
-                                                            contentAlignment = Alignment.Center,
-                                                            modifier = Modifier
-                                                                .size(width = 34.dp, height = 32.dp)
-                                                                .clip(CircleShape)
-                                                                .clickable {
-                                                                    repeatMoreCount = (repeatMoreCount + 1).coerceAtMost(99)
-                                                                }
-                                                                .testTag("repeat_more_increment")
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = MikaIcons.Add,
-                                                                contentDescription = "Increase repeat count",
-                                                                tint = itemTextColor,
-                                                                modifier = Modifier.size(14.dp)
-                                                            )
-                                                        }
                                                     }
                                                 }
                                             }
-                                            HorizontalDivider(
-                                                color = mikaColors.glassBorder.copy(alpha = 0.28f),
-                                                modifier = Modifier.padding(horizontal = 10.dp)
-                                            )
-                                            Row(
+                                            Box(
+                                                contentAlignment = Alignment.Center,
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalAlignment = Alignment.CenterVertically
+                                                    .minimumInteractiveComponentSize()
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        repeatMoreCount = (repeatMoreCount + 1).coerceAtMost(99)
+                                                    }
+                                                    .testTag("repeat_more_increment")
                                             ) {
-                                                listOf(2, 3, 5, 10).forEach { preset ->
-                                                    val presetSelected = repeatMoreCount == preset && isMoreTimesActive
-                                                    Surface(
-                                                        onClick = {
-                                                            repeatMoreCount = preset
-                                                            showRepeatPopup = false
-                                                            onSetRepeatForMoreTimes(preset)
-                                                        },
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = if (presetSelected) accent else inactiveIconBg,
-                                                        border = BorderStroke(
-                                                            1.dp,
-                                                            if (presetSelected) accent else mikaColors.glassBorder.copy(alpha = 0.55f)
-                                                        ),
-                                                        modifier = Modifier.weight(1f)
-                                                    ) {
-                                                        Box(
-                                                            contentAlignment = Alignment.Center,
-                                                            modifier = Modifier.padding(vertical = 5.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = "${preset}×",
-                                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                                    fontWeight = FontWeight.Bold
-                                                                ),
-                                                                color = if (presetSelected) MaterialTheme.colorScheme.onPrimary else itemSubColor
-                                                            )
-                                                        }
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = MikaIcons.Add,
+                                                            contentDescription = "Increase repeat count",
+                                                            tint = itemTextColor,
+                                                            modifier = Modifier.size(13.dp)
+                                                        )
                                                     }
                                                 }
                                             }
                                         }
                                     }
+                                }
 
-                                    RepeatOptionCard(
-                                        label = "Repeat All Queue",
-                                        selected = isAllQueueActive,
-                                        testTagName = "repeat_option_all_queue",
-                                        onClick = {
-                                            showRepeatPopup = false
-                                            onSetRepeatAllQueue(false)
-                                        }
-                                    ) {
+                                MikaDropdownDivider()
+
+                                MikaDropdownMenuItem(
+                                    selected = isAllQueueActive,
+                                    leadingIcon = {
                                         Icon(
                                             imageVector = MikaIcons.Repeat,
                                             contentDescription = null,
-                                            tint = if (isAllQueueActive) accent else itemSubColor,
-                                            modifier = Modifier.size(18.dp)
+                                            modifier = Modifier.size(17.dp)
                                         )
-                                    }
+                                    },
+                                    text = {
+                                        Text(
+                                            text = "Repeat All Queue",
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    trailingIcon = RepeatCheck(isAllQueueActive),
+                                    onClick = {
+                                        showRepeatPopup = false
+                                        onSetRepeatAllQueue(false)
+                                    },
+                                    modifier = Modifier.testTag("repeat_option_all_queue")
+                                )
 
-                                    RepeatOptionCard(
-                                        label = "Repeat All (Shuffle)",
-                                        selected = isAllShuffleActive,
-                                        testTagName = "repeat_option_all_shuffle",
-                                        onClick = {
-                                            showRepeatPopup = false
-                                            onSetRepeatAllQueue(true)
-                                        }
-                                    ) {
+                                MikaDropdownMenuItem(
+                                    selected = isAllShuffleActive,
+                                    leadingIcon = {
                                         Icon(
                                             imageVector = MikaIcons.Shuffle,
                                             contentDescription = null,
-                                            tint = if (isAllShuffleActive) accent else itemSubColor,
-                                            modifier = Modifier.size(18.dp)
+                                            modifier = Modifier.size(17.dp)
                                         )
-                                    }
-                                }
+                                    },
+                                    text = {
+                                        Text(
+                                            text = "Repeat All (Shuffle)",
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    trailingIcon = RepeatCheck(isAllShuffleActive),
+                                    onClick = {
+                                        showRepeatPopup = false
+                                        onSetRepeatAllQueue(true)
+                                    },
+                                    modifier = Modifier.testTag("repeat_option_all_shuffle")
+                                )
                             }
                         }
                     }
 
-                    MikaIconTooltip(description = "Speed & pitch (double-tap to reset)") {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .semantics { contentDescription = "Speed & pitch" }
-                                .combinedClickable(
-                                    onClick = onOpenSpeedPitch,
-                                    onDoubleClick = {
-                                        if (isCustomSpeedOrPitch) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onResetSpeedPitch()
-                                        }
-                                    }
-                                )
-                                .testTag("full_player_quick_speed")
-                        ) {
-                            Icon(
-                                imageVector = MikaIcons.Speedometer,
-                                contentDescription = "Speed & pitch",
-                                tint = if (isCustomSpeedOrPitch) accent else fgSecondary,
-                                modifier = Modifier.size(mikaScaledIcon(24.dp))
-                            )
-                        }
+                    MikaTooltipIconButton(
+                        description = "Sound control",
+                        onClick = onOpenSoundControl,
+                        modifier = quickActionItemModifier("full_player_quick_sound_control")
+                    ) {
+                        Icon(
+                            imageVector = MikaIcons.SoundControl,
+                            contentDescription = "Sound control",
+                            tint = if (isCustomSpeedOrPitch || isEqualizerEnabled) accent else fgSecondary,
+                            modifier = Modifier.size(quickIconSize)
+                        )
                     }
 
-                    MikaTooltipIconButton(
-                        description = if (isFavorite) "Remove favorite" else "Add favorite",
-                        onClick = { onToggleFavorite(song.id) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("full_player_favorite")
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = if (isDesktopPane) Modifier.weight(1f) else Modifier
                     ) {
-                        MikaFavoriteHeartIcon(
-                            isFavorite = isFavorite,
-                            activeColor = accent,
-                            inactiveColor = fgSecondary,
-                            contentDescription = if (isFavorite) "Remove favorite" else "Add favorite",
-                            modifier = Modifier.size(mikaScaledIcon(26.dp))
-                        )
+                        MikaIconTooltip(
+                            description = if (isFavorite) {
+                                "Remove favorite (hold for Mood & Rating)"
+                            } else {
+                                "Add favorite (hold for Mood & Rating)"
+                            }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .then(
+                                        if (isDesktopPane) {
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = desktopMinRowHeight)
+                                        } else {
+                                            Modifier.size(48.dp)
+                                        }
+                                    )
+                                    .clip(CircleShape)
+                                    .semantics {
+                                        contentDescription = if (isFavorite) "Remove favorite" else "Add favorite"
+                                    }
+                                    .combinedClickable(
+                                        onClick = { onToggleFavorite(song.id) },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onRateAndMood(song)
+                                        }
+                                    )
+                                    .testTag("full_player_favorite")
+                            ) {
+                                MikaFavoriteHeartIcon(
+                                    isFavorite = isFavorite,
+                                    activeColor = accent,
+                                    inactiveColor = fgSecondary,
+                                    contentDescription = if (isFavorite) "Remove favorite" else "Add favorite",
+                                    modifier = Modifier.size(quickHeartSize)
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            Spacer(Modifier.height(if (fpConfig.showQuickActionsRow) 22.dp else 20.dp))
+            Spacer(
+                Modifier.height(
+                    if (compactVertical) {
+                        2.dp
+                    } else if (isDesktopPane) {
+                        (20.dp * heightScale).coerceIn(4.dp, 18.dp)
+                    } else if (fpConfig.showQuickActionsRow) {
+                        22.dp
+                    } else {
+                        20.dp
+                    }
+                )
+            )
 
             val effectiveSeekBarStyle = when {
-                settings.showLiveWaveformSeekbar -> SeekBarStyle.LIVE_FLOW_WAVEFORM
                 settings.showActualWaveformSeekbar -> SeekBarStyle.REAL_WAVEFORM
                 else -> settings.seekBarStyle
             }
+            val compactSkipChips = isDesktopPane && paneMaxWidth < 290.dp
             // Thicker Rounded Seekbar / Waveform (slightly wider than surrounding rows)
             FullPlayerProgressSection(
                 trackKey = song.id,
@@ -1913,52 +2078,61 @@ fun FullPlayerScreen(
                 isPlaying = playbackState.isPlaying,
                 trackWaveform = trackWaveform,
                 liveWaveformHistoryFlow = liveWaveformHistoryFlow,
-                waveformBarCount = fpConfig.waveformBarCount,
+                waveformBarCount = if (isDesktopPane) (fpConfig.waveformBarCount * widthScale).toInt().coerceAtLeast(18) else fpConfig.waveformBarCount,
                 accentColor = accent,
                 secondaryColor = secondaryAccent,
                 fgPrimary = fgPrimary,
+                fgSecondary = fgSecondary,
                 onSeekTo = onSeekTo,
+                trackHeight = if (isDesktopPane) (8.dp * paneScale).coerceIn(5.dp, 8.dp) else 8.dp,
+                thumbRadius = if (isDesktopPane) (10.dp * paneScale).coerceIn(7.dp, 10.dp) else 10.dp,
+                touchHeight = if (compactVertical) 24.dp else if (isDesktopPane) 30.dp else 40.dp,
+                showCompactTimestamps = !compactVertical && (compactSkipChips || !fpConfig.showSkipChips),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
+                    .padding(horizontal = if (isDesktopPane) (8.dp * widthScale).coerceIn(4.dp, 8.dp) else 8.dp)
             )
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(if (compactVertical) 2.dp else if (isDesktopPane) (20.dp * heightScale).coerceIn(4.dp, 18.dp) else 24.dp))
 
             // Primary Playback Controls Row (Duration Backward, Previous, Play/Pause, Next, Duration Forward)
-            val ctrlScale = fpConfig.controlsScale.coerceIn(0.82f, 1.18f)
+            val ctrlScale = fpConfig.controlsScale.coerceIn(0.82f, 1.18f) * (if (isDesktopPane) paneScale else 1f)
             val showDurationChips = fpConfig.showSkipChips
-            val prevNextSize = if (showDurationChips) {
+            val prevNextSize = if (isDesktopPane) {
+                (if (showDurationChips) 48f else 56f).let { (it * ctrlScale).coerceIn(36f, 52f).dp }
+            } else if (showDurationChips) {
                 (48f * ctrlScale).coerceIn(48f, 54f).dp
             } else {
                 (56f * ctrlScale).coerceAtLeast(48f).dp
             }
             val prevNextIconSize = if (showDurationChips) {
-                mikaScaledIcon((30f * ctrlScale).coerceIn(26f, 36f).dp)
+                mikaScaledIcon((30f * ctrlScale).coerceIn(if (isDesktopPane) 20f else 26f, 36f).dp)
             } else {
-                mikaScaledIcon((36f * ctrlScale).dp)
+                mikaScaledIcon((36f * ctrlScale).coerceAtLeast(if (isDesktopPane) 22f else 30f).dp)
             }
-            val playButtonSize = if (showDurationChips) {
+            val playButtonSize = if (isDesktopPane) {
+                (if (showDurationChips) 64f else 72f).let { (it * ctrlScale).coerceIn(44f, 72f).dp }
+            } else if (showDurationChips) {
                 (64f * ctrlScale).coerceIn(56f, 74f).dp
             } else {
                 (72f * ctrlScale).coerceIn(58f, 84f).dp
             }
             val playIconSize = if (showDurationChips) {
-                mikaScaledIcon((34f * ctrlScale).coerceIn(30f, 40f).dp)
+                mikaScaledIcon((34f * ctrlScale).coerceIn(if (isDesktopPane) 22f else 30f, 40f).dp)
             } else {
-                mikaScaledIcon((38f * ctrlScale).dp)
+                mikaScaledIcon((38f * ctrlScale).coerceAtLeast(if (isDesktopPane) 24f else 32f).dp)
             }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 22.dp)
+                    .padding(horizontal = horizontalPad)
                     .testTag("full_player_transport_row"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = if (showDurationChips) {
                     Arrangement.spacedBy(2.dp)
                 } else {
-                    Arrangement.spacedBy((18f * ctrlScale).coerceIn(12f, 26f).dp, Alignment.CenterHorizontally)
+                    Arrangement.spacedBy((18f * ctrlScale).coerceIn(if (isDesktopPane) 8f else 12f, 26f).dp, Alignment.CenterHorizontally)
                 }
             ) {
                 if (showDurationChips) {
@@ -1972,6 +2146,8 @@ fun FullPlayerScreen(
                         onSeekRelative = onSeekRelative,
                         onSeekRelativeHoldTick = onSeekRelativeHoldTick,
                         onFlushSeekPosition = onFlushSeekPosition,
+                        compactIconOnly = compactSkipChips,
+                        minTouchHeight = desktopMinRowHeight,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -2012,7 +2188,7 @@ fun FullPlayerScreen(
                         onClick = onTogglePlayPause,
                         shape = CircleShape,
                         color = accent,
-                        shadowElevation = 10.dp,
+                        shadowElevation = if (isDesktopPane) 6.dp else 10.dp,
                         modifier = Modifier
                             .size(playButtonSize)
                             .scale(playButtonScale)
@@ -2069,137 +2245,182 @@ fun FullPlayerScreen(
                         onSeekRelative = onSeekRelative,
                         onSeekRelativeHoldTick = onSeekRelativeHoldTick,
                         onFlushSeekPosition = onFlushSeekPosition,
+                        compactIconOnly = compactSkipChips,
+                        minTouchHeight = desktopMinRowHeight,
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
 
-            // Bottom Utility Bar with balanced spacing from transport controls
+            // Bottom Utility Bar with frosted rounded dock
             if (fpConfig.showBottomUtilityBar) {
-                Spacer(Modifier.height(30.dp))
+                Spacer(Modifier.height(if (compactVertical) 10.dp else if (isDesktopPane) (26.dp * heightScale).coerceIn(10.dp, 26.dp) else 34.dp))
 
-                Row(
+                val utilityBtnWidth = if (isDesktopPane) (48.dp * paneScale).coerceIn(36.dp, 48.dp) else 48.dp
+                val utilityIconSize = mikaScaledIcon(
+                    if (isDesktopPane) (23.dp * paneScale).coerceIn(17.dp, 23.dp) else 23.dp
+                )
+                val pillHeight = if (isDesktopPane) (42.dp * paneScale).coerceIn(30.dp, 40.dp) else 44.dp
+                // Full-width dock flush with the screen edges, only top corners softly rounded (phone + desktop pane).
+                val dockShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
+                val dockBottomInset = if (isDesktopPane) {
+                    Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                } else {
+                    Modifier.navigationBarsPadding()
+                }
+                val dockColor = if (mikaColors.isDark) {
+                    Color.White.copy(alpha = 0.08f)
+                } else {
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.80f)
+                }
+                val dockBorderColor = if (mikaColors.isDark) {
+                    Color.White.copy(alpha = 0.12f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                }
+
+                Surface(
+                    shape = dockShape,
+                    color = dockColor,
+                    border = BorderStroke(1.dp, dockBorderColor),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 22.dp, end = 22.dp, bottom = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .testTag("full_player_bottom_utility_dock")
                 ) {
-                    MikaTooltipIconButton(
-                        description = "Playing queue",
-                        onClick = onOpenQueue,
+                    Row(
                         modifier = Modifier
-                            .size(48.dp)
-                            .testTag("full_player_queue")
+                            .then(dockBottomInset)
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = if (isDesktopPane) (12.dp * widthScale).coerceIn(8.dp, 14.dp) else 20.dp,
+                                vertical = if (compactVertical) 3.dp else if (isDesktopPane) 9.dp else 14.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (isDesktopPane) (6.dp * widthScale).coerceIn(2.dp, 8.dp) else 6.dp)
                     ) {
-                        Icon(
-                            imageVector = MikaIcons.Queue,
-                            contentDescription = "Playing queue",
-                            tint = fgSecondary,
-                            modifier = Modifier.size(mikaScaledIcon(25.dp))
-                        )
-                    }
-
-                    if (fpConfig.showVisualizerPill) {
-                        Box(modifier = Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                            FullPlayerVisualizerPill(
-                                songId = song.id,
-                                isPlaying = playbackState.isPlaying && isAppForeground,
-                                playbackSpeed = playbackState.playbackSpeed,
-                                visualizerStyle = fpConfig.visualizerStyle,
-                                showSimpleLyrics = fpConfig.showSimpleLyricsInVisualizer,
-                                lyrics = lyrics,
-                                progressFlow = progressFlow,
-                                showLyricsMode = showLyricsMode,
-                                accentColor = accent,
-                                secondaryColor = secondaryAccent,
-                                fgPrimary = fgPrimary,
-                                fgSecondary = fgSecondary,
-                                onClick = {
-                                    if (fpConfig.showSimpleLyricsInVisualizer) {
-                                        onOpenFullLyrics()
-                                    } else {
-                                        showLyricsMode = !showLyricsMode
-                                    }
-                                },
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    showVisualizerMenu = true
-                                },
-                                modifier = Modifier.fillMaxWidth()
+                        MikaTooltipIconButton(
+                            description = "Playing queue",
+                            onClick = onOpenQueue,
+                            modifier = Modifier
+                                .widthIn(min = utilityBtnWidth)
+                                .heightIn(min = desktopMinRowHeight)
+                                .testTag("full_player_queue")
+                        ) {
+                            Icon(
+                                imageVector = MikaIcons.Queue,
+                                contentDescription = "Playing queue",
+                                tint = fgPrimary.copy(alpha = 0.84f),
+                                modifier = Modifier.size(utilityIconSize)
                             )
+                        }
 
-                            DropdownMenu(
-                                expanded = showVisualizerMenu,
-                                onDismissRequest = { showVisualizerMenu = false }
+                        if (fpConfig.showVisualizerPill) {
+                            Box(
+                                modifier = Modifier.weight(1f)
                             ) {
-                                VisualizerStyle.entries.forEach { vStyle ->
-                                    DropdownMenuItem(
+                                FullPlayerVisualizerPill(
+                                    songId = song.id,
+                                    isPlaying = playbackState.isPlaying && isAppForeground,
+                                    playbackSpeed = playbackState.playbackSpeed,
+                                    visualizerStyle = fpConfig.visualizerStyle,
+                                    showSimpleLyrics = fpConfig.showSimpleLyricsInVisualizer,
+                                    lyrics = lyrics,
+                                    progressFlow = progressFlow,
+                                    showLyricsMode = showLyricsMode,
+                                    accentColor = accent,
+                                    secondaryColor = secondaryAccent,
+                                    fgPrimary = fgPrimary,
+                                    fgSecondary = fgSecondary,
+                                    pillHeight = pillHeight,
+                                    onClick = {
+                                        showLyricsMode = !showLyricsMode
+                                    },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        showVisualizerMenu = true
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                MikaDropdownMenu(
+                                    expanded = showVisualizerMenu,
+                                    onDismissRequest = { showVisualizerMenu = false }
+                                ) {
+                                    VisualizerStyle.entries.forEach { vStyle ->
+                                        val isSelectedStyle = fpConfig.visualizerStyle == vStyle && !fpConfig.showSimpleLyricsInVisualizer
+                                        MikaDropdownMenuItem(
+                                            selected = isSelectedStyle,
+                                            text = { Text(text = vStyle.label) },
+                                            trailingIcon = if (isSelectedStyle) {
+                                                { Icon(MikaIcons.Check, null, tint = accent, modifier = Modifier.size(16.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                showVisualizerMenu = false
+                                                onUpdateFullPlayerConfig(
+                                                    fpConfig.copy(
+                                                        visualizerStyle = vStyle,
+                                                        showSimpleLyricsInVisualizer = false,
+                                                        showVisualizerPill = true
+                                                    )
+                                                )
+                                            }
+                                        )
+                                    }
+                                    MikaDropdownDivider()
+                                    MikaDropdownMenuItem(
+                                        selected = fpConfig.showSimpleLyricsInVisualizer,
                                         text = {
                                             Text(
-                                                text = vStyle.label,
-                                                fontWeight = if (fpConfig.visualizerStyle == vStyle && !fpConfig.showSimpleLyricsInVisualizer) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (fpConfig.visualizerStyle == vStyle && !fpConfig.showSimpleLyricsInVisualizer) accent else MaterialTheme.colorScheme.onSurface
+                                                text = if (fpConfig.showSimpleLyricsInVisualizer) "Switch to Audio Visualizer" else "Simple Line Lyrics View",
+                                                fontWeight = FontWeight.Bold
                                             )
                                         },
                                         onClick = {
                                             showVisualizerMenu = false
                                             onUpdateFullPlayerConfig(
-                                                fpConfig.copy(
-                                                    visualizerStyle = vStyle,
-                                                    showSimpleLyricsInVisualizer = false,
-                                                    showVisualizerPill = true
-                                                )
+                                                fpConfig.copy(showSimpleLyricsInVisualizer = !fpConfig.showSimpleLyricsInVisualizer)
                                             )
                                         }
                                     )
+                                    MikaDropdownMenuItem(
+                                        text = { Text("Hide Visualizer") },
+                                        onClick = {
+                                            showVisualizerMenu = false
+                                            onUpdateFullPlayerConfig(fpConfig.copy(showVisualizerPill = false))
+                                        }
+                                    )
                                 }
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (fpConfig.showSimpleLyricsInVisualizer) "Switch to Audio Visualizer" else "Simple Line Lyrics View",
-                                            fontWeight = FontWeight.Bold,
-                                            color = accent
-                                        )
-                                    },
-                                    onClick = {
-                                        showVisualizerMenu = false
-                                        onUpdateFullPlayerConfig(
-                                            fpConfig.copy(showSimpleLyricsInVisualizer = !fpConfig.showSimpleLyricsInVisualizer)
-                                        )
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Hide Visualizer", fontWeight = FontWeight.Medium) },
-                                    onClick = {
-                                        showVisualizerMenu = false
-                                        onUpdateFullPlayerConfig(fpConfig.copy(showVisualizerPill = false))
-                                    }
-                                )
                             }
+                        } else {
+                            Spacer(Modifier.weight(1f))
                         }
-                    } else {
-                        Spacer(Modifier.weight(1f))
-                    }
 
-                    MikaTooltipIconButton(
-                        description = "Sound control",
-                        onClick = onOpenSoundControl,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("full_player_sound_control")
-                    ) {
-                        Icon(
-                            imageVector = MikaIcons.SoundControl,
-                            contentDescription = "Sound control",
-                            tint = if (isCustomSpeedOrPitch || isEqualizerEnabled) accent else fgPrimary,
-                            modifier = Modifier.size(mikaScaledIcon(25.dp))
-                        )
+                        MikaTooltipIconButton(
+                            description = "Sound control",
+                            onClick = onOpenSoundControl,
+                            modifier = Modifier
+                                .widthIn(min = utilityBtnWidth)
+                                .heightIn(min = desktopMinRowHeight)
+                                .testTag("full_player_sound_control")
+                        ) {
+                            Icon(
+                                imageVector = MikaIcons.SoundControl,
+                                contentDescription = "Sound control",
+                                tint = if (isCustomSpeedOrPitch || isEqualizerEnabled) accent else fgPrimary.copy(alpha = 0.88f),
+                                modifier = Modifier.size(utilityIconSize)
+                            )
+                        }
                     }
                 }
             } else {
-                Spacer(Modifier.height(28.dp))
+                Spacer(
+                    Modifier
+                        .then(
+                            if (isDesktopPane) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                            else Modifier.navigationBarsPadding()
+                        )
+                        .height(if (isDesktopPane) (16.dp * heightScale).coerceIn(6.dp, 20.dp) else 28.dp)
+                )
             }
         }
     }
@@ -2218,7 +2439,12 @@ private fun FullPlayerProgressSection(
     accentColor: Color,
     secondaryColor: Color,
     fgPrimary: Color,
+    fgSecondary: Color,
     onSeekTo: (Long) -> Unit,
+    trackHeight: Dp = 8.dp,
+    thumbRadius: Dp = 10.dp,
+    touchHeight: Dp = 40.dp,
+    showCompactTimestamps: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val progressState by progressFlow.collectAsStateWithLifecycle()
@@ -2227,27 +2453,68 @@ private fun FullPlayerProgressSection(
     val currentFraction = dragFraction
         ?: (progressState.positionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
 
-    FullPlayerSeekBarBridge(
-        currentFraction = currentFraction,
-        onValueChange = {
-            sliderDragFractionState.value = it
-        },
-        onValueChangeFinished = {
-            val draft = sliderDragFractionState.value ?: currentFraction
-            onSeekTo((draft * totalMs).toLong())
-            sliderDragFractionState.value = null
-        },
-        seekBarStyle = seekBarStyle,
-        isPlaying = isPlaying,
-        trackKey = trackKey,
-        trackWaveform = trackWaveform,
-        liveWaveformHistoryFlow = liveWaveformHistoryFlow,
-        waveformBarCount = waveformBarCount,
-        accentColor = accentColor,
-        secondaryColor = secondaryColor,
-        fgPrimary = fgPrimary,
-        modifier = modifier
-    )
+    Column(modifier = modifier) {
+        FullPlayerSeekBarBridge(
+            currentFraction = currentFraction,
+            onValueChange = {
+                sliderDragFractionState.value = it
+            },
+            onValueChangeFinished = {
+                val draft = sliderDragFractionState.value ?: currentFraction
+                onSeekTo((draft * totalMs).toLong())
+                sliderDragFractionState.value = null
+            },
+            seekBarStyle = seekBarStyle,
+            isPlaying = isPlaying,
+            trackKey = trackKey,
+            trackWaveform = trackWaveform,
+            liveWaveformHistoryFlow = liveWaveformHistoryFlow,
+            waveformBarCount = waveformBarCount,
+            accentColor = accentColor,
+            secondaryColor = secondaryColor,
+            fgPrimary = fgPrimary,
+            trackHeight = trackHeight,
+            thumbRadius = thumbRadius,
+            touchHeight = touchHeight,
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (showCompactTimestamps) {
+            val shownPosMs = if (dragFraction != null) {
+                (dragFraction * progressState.durationMs.coerceAtLeast(0L)).toLong()
+            } else {
+                progressState.positionMs.coerceAtLeast(0L)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = Formatters.formatDuration(shownPosMs),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = fgPrimary,
+                    maxLines = 1
+                )
+                Text(
+                    text = Formatters.formatDuration(progressState.durationMs.coerceAtLeast(0L)),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = fgSecondary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -2261,6 +2528,8 @@ private fun DurationSkipChip(
     onSeekRelative: (Long) -> Unit,
     onSeekRelativeHoldTick: (Long) -> Unit = onSeekRelative,
     onFlushSeekPosition: () -> Unit = {},
+    compactIconOnly: Boolean = false,
+    minTouchHeight: Dp = 48.dp,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -2284,7 +2553,7 @@ private fun DurationSkipChip(
     Box(
         contentAlignment = if (isForward) Alignment.CenterEnd else Alignment.CenterStart,
         modifier = modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = minTouchHeight)
             .clip(RoundedCornerShape(50))
             .semantics { contentDescription = desc }
             .holdToRepeat(
@@ -2311,7 +2580,10 @@ private fun DurationSkipChip(
             color = fgPrimary.copy(alpha = 0.08f)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.padding(
+                    horizontal = if (compactIconOnly) 7.dp else 8.dp,
+                    vertical = if (compactIconOnly) 5.dp else 6.dp
+                ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -2323,19 +2595,21 @@ private fun DurationSkipChip(
                         modifier = Modifier.size(14.dp)
                     )
                 }
-                Text(
-                    text = labelText,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = if (isForward) fgSecondary else fgPrimary,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
+                if (!compactIconOnly) {
+                    Text(
+                        text = labelText,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = if (isForward) fgSecondary else fgPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
                 if (isForward) {
                     Icon(
                         imageVector = MikaIcons.Forward,
@@ -2363,14 +2637,13 @@ private fun FullPlayerSeekBarBridge(
     accentColor: Color,
     secondaryColor: Color,
     fgPrimary: Color,
+    trackHeight: Dp = 8.dp,
+    thumbRadius: Dp = 10.dp,
+    touchHeight: Dp = 40.dp,
     modifier: Modifier = Modifier
 ) {
-    val liveWaveformHistory = if (seekBarStyle == SeekBarStyle.LIVE_FLOW_WAVEFORM) {
-        liveWaveformHistoryFlow.collectAsStateWithLifecycle().value
-    } else {
-        remember { FloatArray(0) }
-    }
-    val beatEnergy = if (isPlaying && (seekBarStyle == SeekBarStyle.LIVE_FLOW_WAVEFORM || seekBarStyle == SeekBarStyle.WAVY_PULSE)) {
+    val liveWaveformHistory = remember { FloatArray(0) }
+    val beatEnergy = if (isPlaying && seekBarStyle == SeekBarStyle.WAVY_PULSE) {
         AudioSpectrumAnalyzer.beatEnergyFlow.collectAsStateWithLifecycle().value
     } else {
         0f
@@ -2390,9 +2663,9 @@ private fun FullPlayerSeekBarBridge(
         secondaryColor = secondaryColor,
         inactiveTrackColor = fgPrimary.copy(alpha = 0.20f),
         thumbCenterColor = fgPrimary,
-        trackHeight = 8.dp,
-        thumbRadius = 10.dp,
-        touchHeight = 40.dp,
+        trackHeight = trackHeight,
+        thumbRadius = thumbRadius,
+        touchHeight = touchHeight,
         modifier = modifier
             .fillMaxWidth()
             .testTag("full_player_slider")
@@ -2414,19 +2687,28 @@ private fun FullPlayerVisualizerPill(
     secondaryColor: Color,
     fgPrimary: Color,
     fgSecondary: Color,
+    pillHeight: Dp = 44.dp,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalMikaColors.current.isDark
+    val pillColor = when {
+        showLyricsMode || showSimpleLyrics -> accentColor.copy(alpha = if (isDark) 0.22f else 0.16f)
+        isDark -> Color.White.copy(alpha = 0.09f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+    }
+    val pillBorder = when {
+        showLyricsMode || showSimpleLyrics -> accentColor.copy(alpha = 0.60f)
+        isDark -> Color.White.copy(alpha = 0.14f)
+        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    }
     Surface(
         shape = RoundedCornerShape(50),
-        color = if (showLyricsMode || showSimpleLyrics) accentColor.copy(alpha = 0.20f) else fgPrimary.copy(alpha = 0.09f),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (showLyricsMode || showSimpleLyrics) accentColor.copy(alpha = 0.60f) else fgPrimary.copy(alpha = 0.16f)
-        ),
+        color = pillColor,
+        border = BorderStroke(width = 1.dp, color = pillBorder),
         modifier = modifier
-            .height(44.dp)
+            .height(pillHeight)
             .clip(RoundedCornerShape(50))
             .combinedClickable(
                 onClick = onClick,
@@ -2589,6 +2871,8 @@ private fun FullPlayerVisualizerCanvas(
             .fillMaxWidth()
             .height(26.dp)
     ) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
+
         @Suppress("UNUSED_EXPRESSION")
         frameTickState.intValue
 
@@ -2597,11 +2881,12 @@ private fun FullPlayerVisualizerCanvas(
             VisualizerStyle.BARS -> {
                 val slotWidth = size.width / barCount
                 val barWidth = (slotWidth * 0.56f).coerceIn(2.dp.toPx(), 4.dp.toPx())
+                val minBarH = 3.5.dp.toPx().coerceAtMost(size.height)
                 val centerY = size.height / 2f
                 for (i in 0 until barCount) {
                     val centerBias = 1f - abs((i - (barCount - 1) / 2f) / (barCount / 2f)) * 0.22f
                     val amp = renderedBands[i]
-                    val barHeight = (size.height * amp * centerBias).coerceIn(3.5.dp.toPx(), size.height)
+                    val barHeight = (size.height * amp * centerBias).coerceIn(minBarH, size.height)
                     val x = i * slotWidth + (slotWidth - barWidth) / 2f
                     val y = centerY - barHeight / 2f
                     val t = i.toFloat() / (barCount - 1).coerceAtLeast(1)
@@ -2660,10 +2945,11 @@ private fun FullPlayerVisualizerCanvas(
                 val half = barCount / 2
                 val slotW = size.width / barCount
                 val bw = (slotW * 0.5f).coerceIn(2.dp.toPx(), 4.dp.toPx())
+                val minPeakH = 3.dp.toPx().coerceAtMost(size.height)
                 for (i in 0 until barCount) {
                     val mirIdx = abs(i - half)
                     val amp = renderedBands[mirIdx.coerceIn(0, barCount - 1)]
-                    val h = (size.height * amp).coerceIn(3.dp.toPx(), size.height)
+                    val h = (size.height * amp).coerceIn(minPeakH, size.height)
                     val x = i * slotW + (slotW - bw) / 2f
                     drawRoundRect(
                         color = if (isPlaying) lerp(accentColor, secondaryColor, mirIdx.toFloat() / half.coerceAtLeast(1)) else fgSecondary.copy(alpha = 0.45f),
@@ -2752,19 +3038,34 @@ private fun LyricsPanel(
         }
     }
 
+    val isDark = LocalMikaColors.current.isDark
+    val panelBg = if (isDark) {
+        Color(0xFF0B0E14).copy(alpha = 0.74f)
+    } else {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+    }
+    val panelBorder = if (isDark) {
+        Color.White.copy(alpha = 0.18f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    }
+    val panelPrimary = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
+    val panelSecondary = if (isDark) Color.White.copy(alpha = 0.76f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = {},
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onOpenFullLyrics()
                 }
-            ),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-        color = Color.Black.copy(alpha = 0.34f)
+            )
+            .testTag("full_player_lyrics_panel"),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, panelBorder),
+        color = panelBg
     ) {
         if (lyrics == null || lyrics.lines.isEmpty()) {
             Column(
@@ -2777,21 +3078,21 @@ private fun LyricsPanel(
                 Icon(
                     imageVector = MikaIcons.Lyrics,
                     contentDescription = null,
-                    tint = fgSecondary,
+                    tint = panelSecondary,
                     modifier = Modifier.size(40.dp)
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = "No embedded or .lrc lyrics found",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = fgPrimary,
+                    color = panelPrimary,
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = "Import an .lrc file or open Lyrics Studio to edit.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = fgSecondary,
+                    color = panelSecondary,
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(12.dp))
@@ -2806,7 +3107,7 @@ private fun LyricsPanel(
                     }
                 }
                 TextButton(onClick = onCloseLyrics) {
-                    Text("Show Artwork", color = fgPrimary)
+                    Text("Show Artwork", color = panelPrimary)
                 }
             }
         } else {
@@ -2814,27 +3115,33 @@ private fun LyricsPanel(
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     itemsIndexed(lyrics.lines, key = { idx, line -> "${idx}_${line.timestampMs}" }) { idx, line ->
                         val isActive = lyrics.isSynced && idx == activeIndex
+                        val lineBg = if (isActive) {
+                            accentColor.copy(alpha = if (isDark) 0.18f else 0.13f)
+                        } else {
+                            Color.Transparent
+                        }
                         Text(
                             text = line.text,
                             style = if (isActive) {
-                                MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold)
+                                MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                             } else {
                                 MaterialTheme.typography.bodyMedium
                             },
                             color = when {
-                                isActive -> accentColor
-                                !lyrics.isSynced -> fgPrimary.copy(alpha = 0.88f)
-                                else -> fgSecondary.copy(alpha = 0.65f)
+                                isActive -> if (isDark) lerp(accentColor, Color.White, 0.24f) else accentColor
+                                !lyrics.isSynced -> panelPrimary.copy(alpha = 0.92f)
+                                else -> panelSecondary
                             },
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(lineBg)
                                 .combinedClickable(
                                     onClick = {
                                         if (lyrics.isSynced) {
@@ -2847,7 +3154,7 @@ private fun LyricsPanel(
                                         onOpenFullLyrics()
                                     }
                                 )
-                                .padding(vertical = 3.dp)
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
@@ -2856,48 +3163,233 @@ private fun LyricsPanel(
     }
 }
 
+private val nowPlayingArtworkGlowCache = LruCache<String, Color>(64)
+
+private fun artworkGlowShadowModifier(
+    shape: androidx.compose.ui.graphics.Shape,
+    glowElevation: Dp,
+    fallbackShadow: Dp,
+    glowColor: Color,
+    glowAlpha: Float
+): Modifier {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val shadowTint = glowColor.copy(alpha = glowAlpha.coerceIn(0f, 1f))
+        Modifier.shadow(
+            elevation = glowElevation,
+            shape = shape,
+            clip = false,
+            ambientColor = shadowTint,
+            spotColor = shadowTint
+        )
+    } else {
+        Modifier.shadow(
+            elevation = fallbackShadow,
+            shape = shape,
+            clip = false
+        )
+    }
+}
+
 @Composable
-private fun ArtworkReactiveGlow(
+private fun rememberAnimatedArtworkGlowColor(
+    song: Song,
+    fallbackAccent: Color
+): State<Color> {
+    val context = LocalContext.current
+    val cacheKey = remember(
+        song.id,
+        song.dateModifiedSec,
+        song.tagRevision,
+        song.hasArtwork,
+        song.artworkExtracted
+    ) {
+        "${song.id}_${song.dateModifiedSec}_${song.tagRevision}_${song.hasArtwork}_${song.artworkExtracted}"
+    }
+    val extractedColorState = produceState<Color?>(
+        initialValue = nowPlayingArtworkGlowCache.get(cacheKey),
+        key1 = cacheKey
+    ) {
+        val cached = nowPlayingArtworkGlowCache.get(cacheKey)
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        if (song.artworkExtracted && !song.hasArtwork) {
+            value = null
+            return@produceState
+        }
+        val resolved = withContext(Dispatchers.IO) {
+            runCatching {
+                val bitmap = ArtworkManager.getOrExtractBitmap(context, song, 128)
+                    ?: return@runCatching null
+                if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+                    return@runCatching null
+                }
+                val safeBitmap = if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    bitmap.config == Bitmap.Config.HARDWARE
+                ) {
+                    bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                } else {
+                    bitmap
+                } ?: return@runCatching null
+
+                withContext(Dispatchers.Default) {
+                    val dominantArgb = ArtworkManager.getSongDominantColorArgb(context, song)
+                    if (dominantArgb != null) {
+                        Color(dominantArgb or (0xFF shl 24)).also { color ->
+                            nowPlayingArtworkGlowCache.put(cacheKey, color)
+                        }
+                    } else {
+                        val palette = Palette.from(safeBitmap)
+                            .maximumColorCount(24)
+                            .generate()
+                        val swatchRgb = palette.vibrantSwatch?.rgb ?: palette.dominantSwatch?.rgb
+                        swatchRgb?.let { rgb ->
+                            Color(rgb or (0xFF shl 24)).also { color ->
+                                nowPlayingArtworkGlowCache.put(cacheKey, color)
+                            }
+                        }
+                    }
+                }
+            }.getOrNull()
+        }
+        value = resolved
+    }
+    val targetGlowColor = extractedColorState.value ?: fallbackAccent
+    return animateColorAsState(
+        targetValue = targetGlowColor,
+        animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+        label = "now_playing_artwork_glow_color"
+    )
+}
+
+@Composable
+private fun ArtworkGlowAndBackdrop(
+    glowColor: Color,
+    isDark: Boolean,
+    enableReactivePulse: Boolean,
     isPlaying: Boolean,
-    maxSquareSize: Dp,
-    glowPrimary: Color,
-    glowSecondary: Color
+    glowWidth: Dp,
+    glowHeight: Dp,
+    glowCornerRadius: Dp,
+    isCircle: Boolean
 ) {
-    val beatEnergyState = if (isPlaying) {
+    val beatEnergyState = if (enableReactivePulse && isPlaying) {
         AudioSpectrumAnalyzer.beatEnergyFlow.collectAsStateWithLifecycle()
     } else {
         remember { mutableFloatStateOf(0f) }
     }
-    val glowAlphaState = animateFloatAsState(
-        targetValue = if (isPlaying) (0.50f + beatEnergyState.value * 0.50f).coerceIn(0f, 1f) else 0f,
-        animationSpec = tween(durationMillis = if (isPlaying) 140 else 420),
-        label = "artwork_reactive_glow"
+    val pulseFactorState = animateFloatAsState(
+        targetValue = if (enableReactivePulse && isPlaying) beatEnergyState.value else 0f,
+        animationSpec = tween(durationMillis = 140),
+        label = "artwork_glow_pulse"
     )
-    if (isPlaying || glowAlphaState.value > 0.005f) {
+    val animatedGlowW by animateDpAsState(
+        targetValue = glowWidth.coerceAtLeast(1.dp),
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "artwork_glow_width"
+    )
+    val animatedGlowH by animateDpAsState(
+        targetValue = glowHeight.coerceAtLeast(1.dp),
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "artwork_glow_height"
+    )
+    val animatedGlowCorner by animateDpAsState(
+        targetValue = glowCornerRadius.coerceAtLeast(4.dp),
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "artwork_glow_corner"
+    )
+    val glowOpacity = if (isDark) 0.56f else 0.30f
+    val ambientBgOpacity = if (isDark) 0.24f else 0.12f
+
+    val pulseScaleModifier = Modifier.graphicsLayer {
+        val pulse = pulseFactorState.value
+        val s = 1f + pulse * 0.04f
+        scaleX = s
+        scaleY = s
+    }
+
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+        // Real continuous Gaussian blur strictly following the artwork's exact shape and aspect ratio (zero banding)
+        val glowShape = if (isCircle) CircleShape else RoundedCornerShape(animatedGlowCorner)
+        val haloBlurDp = (minOf(animatedGlowW, animatedGlowH) * 0.16f).coerceIn(28.dp, 54.dp)
+        val ambientBlurDp = (minOf(animatedGlowW, animatedGlowH) * 0.30f).coerceIn(52.dp, 88.dp)
+        val haloPadDp = (minOf(animatedGlowW, animatedGlowH) * 0.06f).coerceIn(8.dp, 20.dp)
+        val ambientPadDp = (minOf(animatedGlowW, animatedGlowH) * 0.16f).coerceIn(22.dp, 46.dp)
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .then(pulseScaleModifier)
+                .testTag("full_player_artwork_glow")
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(
+                        width = (animatedGlowW + ambientPadDp * 2).coerceAtLeast(1.dp),
+                        height = (animatedGlowH + ambientPadDp * 2).coerceAtLeast(1.dp)
+                    )
+                    .blur(ambientBlurDp, BlurredEdgeTreatment.Unbounded)
+                    .background(glowColor.copy(alpha = ambientBgOpacity), glowShape)
+            )
+            Box(
+                modifier = Modifier
+                    .size(
+                        width = (animatedGlowW + haloPadDp * 2).coerceAtLeast(1.dp),
+                        height = (animatedGlowH + haloPadDp * 2).coerceAtLeast(1.dp)
+                    )
+                    .blur(haloBlurDp, BlurredEdgeTreatment.Unbounded)
+                    .background(glowColor.copy(alpha = glowOpacity), glowShape)
+            )
+        }
+    } else {
+        // Pre-API 31 smooth BlurMaskFilter fallback matching artwork shape with continuous gradient falloff
         Spacer(
             modifier = Modifier
-                .size(maxSquareSize * 1.28f)
-                .graphicsLayer {
-                    val a = glowAlphaState.value
-                    alpha = a
-                    val s = (1.20f + beatEnergyState.value * 0.08f) / 1.28f
-                    scaleX = s
-                    scaleY = s
-                }
+                .fillMaxSize()
+                .then(pulseScaleModifier)
                 .drawWithCache {
-                    val radius = size.minDimension / 2f
-                    val brush = Brush.radialGradient(
-                        colors = listOf(
-                            glowPrimary.copy(alpha = 0.72f),
-                            glowSecondary.copy(alpha = 0.42f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width / 2f, size.height / 2f),
-                        radius = radius
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val wPx = animatedGlowW.toPx().coerceAtLeast(1f)
+                    val hPx = animatedGlowH.toPx().coerceAtLeast(1f)
+                    val baseCornerPx = if (isCircle) minOf(wPx, hPx) / 2f else animatedGlowCorner.toPx().coerceAtLeast(4f)
+                    val outerBlurPx = (minOf(wPx, hPx) * 0.28f).coerceIn(32.dp.toPx(), 78.dp.toPx())
+                    val innerBlurPx = (minOf(wPx, hPx) * 0.14f).coerceIn(18.dp.toPx(), 42.dp.toPx())
+                    val ambientPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = glowColor.copy(alpha = ambientBgOpacity).toArgb()
+                        maskFilter = android.graphics.BlurMaskFilter(outerBlurPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
+                    }
+                    val haloPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = glowColor.copy(alpha = glowOpacity).toArgb()
+                        maskFilter = android.graphics.BlurMaskFilter(innerBlurPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
+                    }
+                    val ambientPad = (minOf(wPx, hPx) * 0.10f).coerceAtLeast(6.dp.toPx())
+                    val haloPad = (minOf(wPx, hPx) * 0.04f).coerceAtLeast(2.dp.toPx())
+                    val ambientRect = android.graphics.RectF(
+                        center.x - wPx / 2f - ambientPad,
+                        center.y - hPx / 2f - ambientPad,
+                        center.x + wPx / 2f + ambientPad,
+                        center.y + hPx / 2f + ambientPad
+                    )
+                    val haloRect = android.graphics.RectF(
+                        center.x - wPx / 2f - haloPad,
+                        center.y - hPx / 2f - haloPad,
+                        center.x + wPx / 2f + haloPad,
+                        center.y + hPx / 2f + haloPad
                     )
                     onDrawBehind {
-                        if (glowAlphaState.value > 0.005f) {
-                            drawCircle(brush = brush, radius = radius)
+                        drawIntoCanvas { canvas ->
+                            val nc = canvas.nativeCanvas
+                            if (isCircle) {
+                                val r = minOf(wPx, hPx) / 2f
+                                nc.drawCircle(center.x, center.y, r + ambientPad, ambientPaint)
+                                nc.drawCircle(center.x, center.y, r + haloPad, haloPaint)
+                            } else {
+                                nc.drawRoundRect(ambientRect, baseCornerPx + ambientPad * 0.5f, baseCornerPx + ambientPad * 0.5f, ambientPaint)
+                                nc.drawRoundRect(haloRect, baseCornerPx + haloPad * 0.5f, baseCornerPx + haloPad * 0.5f, haloPaint)
+                            }
                         }
                     }
                 }

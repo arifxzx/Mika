@@ -54,10 +54,33 @@ object MediaScanner {
         }
     }
 
+    fun requiredVideoPermission(): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+    }
+
+    fun requiredMediaPermissions(): List<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            listOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
     fun hasAudioPermission(context: Context): Boolean {
         return ContextCompat.checkSelfPermission(
             context,
             requiredAudioPermission()
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun hasVideoPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            requiredVideoPermission()
         ) == PackageManager.PERMISSION_GRANTED
     }
 
@@ -289,7 +312,9 @@ object MediaScanner {
                         bitrate = if (isUnchanged) existing?.bitrate ?: 0 else 0,
                         hasArtwork = if (isUnchanged) existing?.hasArtwork ?: false else false,
                         artworkExtracted = if (isUnchanged) existing?.artworkExtracted ?: false else false,
-                        extractedAt = if (isUnchanged) existing?.extractedAt ?: 0L else 0L
+                        extractedAt = if (isUnchanged) existing?.extractedAt ?: 0L else 0L,
+                        artworkFailCount = if (isUnchanged) existing?.artworkFailCount ?: 0 else 0,
+                        customAccentArgb = existing?.customAccentArgb ?: 0L
                     )
                 )
             }
@@ -936,7 +961,8 @@ object MediaScanner {
                         mood = existing?.mood ?: "",
                         rating = existing?.rating ?: 0,
                         lastPlaybackPositionMs = existing?.lastPlaybackPositionMs ?: 0L,
-                        trackKey = computeTrackKey("", docUriStr, stableId)
+                        trackKey = computeTrackKey("", docUriStr, stableId),
+                        customAccentArgb = existing?.customAccentArgb ?: 0L
                     )
                 }.also { runCatching { retriever.release() } }.getOrNull()
 
