@@ -9,23 +9,28 @@ sealed interface MikaRoute {
     @Serializable data object Search : MikaRoute
     @Serializable data class Settings(val category: String? = null, val highlightKey: String? = null) : MikaRoute
     @Serializable data object Statistics : MikaRoute
-    @Serializable data object ListeningAnalytics : MikaRoute
     @Serializable data object Trash : MikaRoute
     @Serializable data object Hidden : MikaRoute
     @Serializable data object About : MikaRoute
     @Serializable data object Backup : MikaRoute
+    @Serializable data object Albums : MikaRoute
+    @Serializable data object Artists : MikaRoute
     @Serializable data object Genres : MikaRoute
     @Serializable data object Lyrics : MikaRoute
     @Serializable data object Videos : MikaRoute
+    @Serializable data object Radio : MikaRoute
     @Serializable data object Playlists : MikaRoute
     @Serializable data object SoundControl : MikaRoute
+    @Serializable data object Profile : MikaRoute
+    @Serializable data object Backgrounds : MikaRoute
     @Serializable data object WidgetSettings : MikaRoute
     @Serializable data object MiniPlayerSettings : MikaRoute
     @Serializable data object PlayerSettings : MikaRoute
-    @Serializable data object CacheViewer : MikaRoute
     @Serializable data class GenreDetail(val genreName: String) : MikaRoute
     @Serializable data class Collection(val collectionType: String) : MikaRoute
+    @Serializable data class LibraryCategory(val mode: String) : MikaRoute
     @Serializable data class PlaylistDetail(val playlistId: Long) : MikaRoute
+    @Serializable data class SmartPlaylistDetail(val smartPlaylistId: String) : MikaRoute
     @Serializable data class AlbumDetail(val albumId: Long) : MikaRoute
     @Serializable data class ArtistDetail(val artistId: Long) : MikaRoute
 }

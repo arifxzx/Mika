@@ -40,10 +40,10 @@ object MediaScanner {
     )
 
     val supportedExtensions = setOf(
-        "mp3", "m4a", "aac", "flac", "wav", "ogg", "oga", "opus",
-        "wma", "alac", "amr", "3gp", "3ga", "mka", "aiff", "aif",
+        "mp3", "mp2", "mp1", "m4a", "aac", "adts", "flac", "wav", "ogg", "oga", "opus",
+        "spx", "wma", "alac", "amr", "3gp", "3ga", "mka", "aiff", "aif", "aifc",
         "ape", "dsf", "dff", "m4b", "m4p", "mp4", "mid", "midi",
-        "webm", "ac3", "eac3", "dts", "caf", "wv", "tta"
+        "webm", "ac3", "eac3", "dts", "caf", "wv", "tta", "mpc", "ofr", "tak", "mlp", "thd", "ra", "rm"
     )
 
     fun requiredAudioPermission(): String {
@@ -54,10 +54,33 @@ object MediaScanner {
         }
     }
 
+    fun requiredVideoPermission(): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+    }
+
+    fun requiredMediaPermissions(): List<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            listOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
     fun hasAudioPermission(context: Context): Boolean {
         return ContextCompat.checkSelfPermission(
             context,
             requiredAudioPermission()
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun hasVideoPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            requiredVideoPermission()
         ) == PackageManager.PERMISSION_GRANTED
     }
 
@@ -289,7 +312,9 @@ object MediaScanner {
                         bitrate = if (isUnchanged) existing?.bitrate ?: 0 else 0,
                         hasArtwork = if (isUnchanged) existing?.hasArtwork ?: false else false,
                         artworkExtracted = if (isUnchanged) existing?.artworkExtracted ?: false else false,
-                        extractedAt = if (isUnchanged) existing?.extractedAt ?: 0L else 0L
+                        extractedAt = if (isUnchanged) existing?.extractedAt ?: 0L else 0L,
+                        artworkFailCount = if (isUnchanged) existing?.artworkFailCount ?: 0 else 0,
+                        customAccentArgb = existing?.customAccentArgb ?: 0L
                     )
                 )
             }
@@ -936,7 +961,8 @@ object MediaScanner {
                         mood = existing?.mood ?: "",
                         rating = existing?.rating ?: 0,
                         lastPlaybackPositionMs = existing?.lastPlaybackPositionMs ?: 0L,
-                        trackKey = computeTrackKey("", docUriStr, stableId)
+                        trackKey = computeTrackKey("", docUriStr, stableId),
+                        customAccentArgb = existing?.customAccentArgb ?: 0L
                     )
                 }.also { runCatching { retriever.release() } }.getOrNull()
 

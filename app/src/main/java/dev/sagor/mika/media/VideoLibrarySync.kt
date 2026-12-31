@@ -87,13 +87,11 @@ object VideoLibrarySync {
             val trees = LinkedHashSet<String>()
             trees.addAll(VideoScanner.getPersistedVideoFolderTreeUris(context))
             trees.addAll(settings.videoFolderUris)
-            if (deepScan) {
-                trees.addAll(settings.includedFolderUris)
-                runCatching {
-                    context.contentResolver.persistedUriPermissions
-                        .filter { it.isReadPermission && DocumentsContract.isTreeUri(it.uri) }
-                        .forEach { trees.add(it.uri.toString()) }
-                }
+            trees.addAll(settings.includedFolderUris)
+            runCatching {
+                context.contentResolver.persistedUriPermissions
+                    .filter { it.isReadPermission && DocumentsContract.isTreeUri(it.uri) }
+                    .forEach { trees.add(it.uri.toString()) }
             }
             return trees
         }
@@ -256,10 +254,14 @@ object VideoLibrarySync {
         val existingByUri = existing.associateBy { it.contentUri }
         val trashedUris = sourceProvider.loadTrashedUris(context)
 
-        val normalizedBlacklist = settings.extensionBlacklist
-            .map { it.trim().trimStart('.').lowercase() }
-            .filter { it.isNotEmpty() }
-            .toSet()
+        val normalizedBlacklist = if (settings.extensionBlacklistEnabled) {
+            settings.extensionBlacklist
+                .map { it.trim().trimStart('.').lowercase() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        } else {
+            emptySet()
+        }
         val excludedFolders = settings.excludedFolders
         val excludedFolderNames = excludedFolders
             .map { it.trimEnd('/').substringAfterLast('/').lowercase() }
@@ -410,6 +412,12 @@ object VideoLibrarySync {
                     mood = prev?.mood ?: ""
                 )
             }
+            VideoScanner.recordVideoFolderPath(
+                uriStr = entity.contentUri,
+                rawPath = rec.filePath,
+                relativePath = rec.relativePath,
+                fallbackFolderName = entity.folderName
+            )
             registerEntity(entity)
         }
 
@@ -472,6 +480,10 @@ object VideoLibrarySync {
                 }
                 resolvedSaf.forEach { entity ->
                     if (passesFilters(entity.title, entity.contentUri, entity.folderName)) {
+                        VideoScanner.recordVideoFolderPath(
+                            uriStr = entity.contentUri,
+                            fallbackFolderName = entity.folderName
+                        )
                         registerEntity(entity)
                     }
                 }
@@ -640,6 +652,7 @@ object VideoLibrarySync {
         }
 
         coroutineContext.ensureActive()
+        VideoScanner.flushFolderPathCache(context)
         val deletedUris = existing.map { it.contentUri }.filter { it !in collected }
         val changedOrNew = collected.values.filter { existingByUri[it.contentUri] != it }
         if (deletedUris.isNotEmpty() || changedOrNew.isNotEmpty()) {

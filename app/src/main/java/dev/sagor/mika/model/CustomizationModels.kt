@@ -10,6 +10,12 @@ enum class CrossfadeStyle(val label: String) {
     SMOOTH("Smooth Curve")
 }
 
+enum class NotificationStyle(val label: String, val description: String) {
+    MEDIA_DEFAULT("Media Default", "Full system media notification with expanded controls"),
+    COMPACT("Compact", "Compact playback controls layout"),
+    MINIMAL("Minimal", "Clean essential transport actions only")
+}
+
 enum class BackgroundEffect(val label: String) {
     NONE("None"),
     AUTO_SEASON("Auto (Season)"),
@@ -56,16 +62,57 @@ enum class VisualizerStyle(val label: String) {
     DOT_MATRIX("Dot Matrix")
 }
 
+const val MAX_BOTTOM_NAV_TABS = 6
+
 enum class BottomNavDest(val label: String) {
     HOME("Home"),
     FOLDERS("Folders"),
-    LIBRARY("Library"),
-    PLAYLISTS("Playlist"),
-    VIDEOS("Videos")
+    LIBRARY("Tracks"),
+    PLAYLISTS("Playlists"),
+    VIDEOS("Videos"),
+    ALBUMS("Albums"),
+    ARTISTS("Artists"),
+    GENRES("Genres"),
+    QUEUES("Queues"),
+    FAVOURITES("Favourites"),
+    HISTORY("History"),
+    MOST_PLAYED("Most Played"),
+    MOODS("Moods"),
+    RATING("Rating"),
+    STATISTICS("Statistics")
+}
+
+val defaultHiddenBottomNavItems: Set<BottomNavDest> = setOf(
+    BottomNavDest.ALBUMS,
+    BottomNavDest.ARTISTS,
+    BottomNavDest.GENRES,
+    BottomNavDest.QUEUES,
+    BottomNavDest.FAVOURITES,
+    BottomNavDest.HISTORY,
+    BottomNavDest.MOST_PLAYED,
+    BottomNavDest.MOODS,
+    BottomNavDest.RATING,
+    BottomNavDest.STATISTICS
+)
+
+fun normalizeHiddenBottomNavItems(
+    order: List<BottomNavDest>,
+    hidden: Set<BottomNavDest>
+): Set<BottomNavDest> {
+    val ordered = (order.distinct() + BottomNavDest.entries.filter { it !in order })
+    val visible = ordered.filter { it !in hidden }
+    return when {
+        visible.isEmpty() -> ordered.toSet() - BottomNavDest.HOME
+        visible.size > MAX_BOTTOM_NAV_TABS -> {
+            val allowed = visible.take(MAX_BOTTOM_NAV_TABS).toSet()
+            ordered.filter { it !in allowed }.toSet()
+        }
+        else -> hidden
+    }
 }
 
 enum class BottomNavMode(val label: String, val description: String) {
-    DESTINATIONS("App Destinations", "Home, Folders, Library, Playlist & Videos bar"),
+    DESTINATIONS("App Destinations", "Home, Folders, Tracks, Playlists & Videos bar"),
     LIBRARY_TABS("Library Tabs", "Use your Library tabs in the bottom bar")
 }
 
@@ -74,6 +121,11 @@ enum class BottomNavStyle(val label: String, val description: String) {
     FLOATING_PILL("Floating Pill", "Compact centered floating bar with accent dot"),
     CLASSIC_BAR("Classic Bar", "Edge-to-edge bottom navigation bar"),
     MINIMAL_LINE("Minimal Line", "Clean icon bar with crisp active underline")
+}
+
+enum class NavBarPosition(val label: String) {
+    BOTTOM("Bottom"),
+    TOP("Top")
 }
 
 enum class SoundEffectType(val label: String) {
@@ -226,12 +278,14 @@ data class MiniPlayerConfig(
     val showProgressIndicator: Boolean = true,
     val showArtist: Boolean = true,
     val compactHeight: Boolean = false,
+    val heightDp: Int = 72,
     val swipeToChangeTrack: Boolean = true
 ) {
     fun sanitized(): MiniPlayerConfig = copy(
         cornerRadiusDp = cornerRadiusDp.coerceIn(0, 36),
         artworkSizeDp = artworkSizeDp.coerceIn(32, 80),
-        artworkCornerDp = artworkCornerDp.coerceIn(0, 32)
+        artworkCornerDp = artworkCornerDp.coerceIn(0, 32),
+        heightDp = heightDp.coerceIn(56, 112)
     )
 }
 
@@ -239,9 +293,9 @@ enum class SeekBarStyle(val label: String, val description: String) {
     SLEEK_CAPSULE("Sleek Capsule", "Gradient capsule track with glowing ring thumb"),
     WAVEFORM_BARS("Waveform Bars", "Audio spectrum bars lighting up along playback"),
     REAL_WAVEFORM("Track Waveform", "Actual audio peaks rendered across track"),
-    LIVE_FLOW_WAVEFORM("Live Flow Bars", "Poweramp-style bars flowing right to left"),
     WAVY_PULSE("Wavy Pulse", "Flowing sinusoidal progress wave & capsule thumb"),
-    MINIMAL_GLOW("Minimal Glow", "Razor-thin neon beam with crisp ring handle")
+    MINIMAL_GLOW("Minimal Glow", "Razor-thin neon beam with crisp ring handle"),
+    FLAT_CAPSULE("Split Capsule", "Flat rounded track with tall capsule thumb and clean gaps")
 }
 
 enum class PlaybackIconStyle(val label: String) {
@@ -265,26 +319,32 @@ enum class PlayingTrackHighlightStyle(val label: String, val description: String
     LEFT_ACCENT_BAR("Accent Bar", "Crisp left indicator strip with soft tint"),
     GLASS_PILL("Frosted Card", "Elevated glass container with accent ring"),
     NEON_BORDER("Neon Outline", "Luminous accent border with subtle fill"),
-    SUBTLE_TINT("Minimal Tint", "Clean soft accent tint with bold title")
+    SUBTLE_TINT("Minimal Tint", "Clean soft accent tint with bold title"),
+    FULL_RECTANGLE("Full Block", "Solid edge-to-edge rectangular active highlight")
 }
 
 enum class StatsSectionId(val label: String) {
     OVERVIEW("Library Overview"),
-    FORMATS("Audio Formats"),
-    CHARTS("Activity Charts"),
-    MONTHS("Most Active Months"),
+    PULSE_STREAK_7D("7-Day Pulse & Streak"),
+    LISTENING_LEADERBOARD("Listening Leaderboard"),
     TOTAL_LISTENS("Total Listens"),
-    DAYS("Most Active Days"),
     LISTENING_CLOCK("Listening Clock"),
+    DAYS("Most Active Days"),
+    MONTHS("Most Active Months"),
+    CHARTS("Activity Charts"),
     HABITS("Listening Habits"),
-    OBSESSION("Biggest Obsession"),
-    DISCOVERIES("Fresh Discoveries"),
-    TOP_TRACKS("Top Tracks"),
-    MOST_PLAYED("Most Played"),
-    TOP_ARTISTS("Top Artists"),
-    COMPLETED_ALBUMS("Completed Albums"),
+    DISCOVERY_CURATION("Discovery & Curation"),
     GENRE_BREAKDOWN("Genre Breakdown"),
-    YEAR_DISTRIBUTION("Release Year Span")
+    YEAR_DISTRIBUTION("Release Year Span"),
+    FORMATS("Audio Formats")
+}
+
+enum class SubpageHeaderStyle(val label: String) {
+    COMPACT("Compact"),
+    BANNER("Banner"),
+    HERO_BANNER("Hero Banner"),
+    LAYERED("Layered"),
+    BLUR_BACKDROP("Blur Backdrop")
 }
 
 enum class TrackSwipeAction(val label: String) {
@@ -321,12 +381,19 @@ enum class TabLongPressAction(val label: String) {
 }
 
 enum class AppIconPreset(val label: String, val subtitle: String) {
+    DEFAULT("Mika", "Default prism play"),
     BOY("Mika Boy", "Main anime boy"),
     GIRL("Mika Girl", "Anime headphones"),
     BLACK("Mika Dark", "Dark M crest"),
-    BLUE("Sky Blue", "Blue gradient M"),
     MI("Ice Line", "Soft ice-blue M"),
-    HEADPHONE_M("Mika Violet", "Neon purple M")
+    HEADPHONE_M("Mika Violet", "Neon purple M"),
+    CYBER("Cyber Pulse", "Neon wave & note"),
+    ROYAL("Royal", "Neon glass headphones"),
+    SAKURA("Sakura", "Cherry blossom play"),
+    AURORA("Aurora Prism", "Teal & violet glass"),
+    NEBULA("Cosmic Nebula", "Starlight vinyl disc"),
+    MATCHA("Soft Matcha", "Calm sage acoustic"),
+    OBSIDIAN("Obsidian Halo", "Matte neon ring")
 }
 
 enum class HomeSectionId(val label: String) {
@@ -347,9 +414,9 @@ enum class HomeSectionId(val label: String) {
 data class FullPlayerConfig(
     val vinylTurntableArtwork: Boolean = false,
     val immersiveArtworkBackdrop: Boolean = false,
-    val visualizerStyle: VisualizerStyle = VisualizerStyle.BARS,
-    val seekBarStyle: SeekBarStyle = SeekBarStyle.SLEEK_CAPSULE,
-    val showSimpleLyricsInVisualizer: Boolean = false,
+    val visualizerStyle: VisualizerStyle = VisualizerStyle.WAVEFORM,
+    val seekBarStyle: SeekBarStyle = SeekBarStyle.REAL_WAVEFORM,
+    val showSimpleLyricsInVisualizer: Boolean = true,
     val artworkCornerDp: Int = 12,
     val artworkBorderDp: Int = 2,
     val artworkScale: Float = 1.10f,
@@ -365,8 +432,8 @@ data class FullPlayerConfig(
     val showShuffleRepeat: Boolean = true
 ) {
     fun sanitized(): FullPlayerConfig = copy(
-        artworkCornerDp = artworkCornerDp.coerceIn(0, 40),
-        artworkBorderDp = artworkBorderDp.coerceIn(0, 8),
+        artworkCornerDp = artworkCornerDp.coerceIn(0, 48),
+        artworkBorderDp = artworkBorderDp.coerceIn(0, 14),
         artworkScale = (if (artworkScale.isFinite()) artworkScale else 1.10f).coerceIn(0.6f, 1.5f),
         waveformBarCount = waveformBarCount.coerceIn(40, 120),
         controlsScale = (if (controlsScale.isFinite()) controlsScale else 1.0f).coerceIn(0.75f, 1.4f)
@@ -378,7 +445,8 @@ enum class SongTileStyle(val label: String, val description: String) {
     ELEVATED_CARD("Card Tile", "Elevated rounded surface card with soft border"),
     GLASS_TILE("Glass Capsule", "Frosted translucent surface with accent border"),
     COMPACT_DENSE("Compact Dense", "Slim spacing & compact 44dp artwork"),
-    SHOWCASE_META("Showcase Meta", "Larger 62dp artwork with album & duration badge")
+    SHOWCASE_META("Showcase Meta", "Larger 62dp artwork with album & duration badge"),
+    DIVIDER_FLAT("Clean Divider", "Flat edge-to-edge rows with subtle hairline dividers")
 }
 
 @Immutable
@@ -393,3 +461,106 @@ data class CacheBreakdown(
     val totalBytes: Long
         get() = artworkBytes + videoThumbBytes + waveformBytes + lyricsBytes + metadataBytes + coilDiskBytes
 }
+
+enum class NotificationActionButton(val label: String) {
+    FAVORITE("Favourite"),
+    STOP("Stop"),
+    STOP_AFTER_THIS_TRACK("Stop after this track"),
+    SHUFFLE("Shuffle"),
+    REPEAT_MODE("Repeat mode"),
+    SEEK_BACKWARD("Seek backward"),
+    SEEK_FORWARD("Seek forward"),
+    PREVIOUS_CHAPTER("Previous chapter"),
+    NEXT_CHAPTER("Next chapter"),
+    SLEEP_TIMER("Sleep timer"),
+    ADD_TO_PLAYLIST("Add to Playlist"),
+    ADD_BOOKMARK("Add bookmark")
+}
+
+val defaultNotificationCustomButtons: List<NotificationActionButton> = listOf(
+    NotificationActionButton.FAVORITE,
+    NotificationActionButton.STOP
+)
+
+enum class PipContentMode(val label: String) {
+    VIDEO("Video"),
+    LYRICS("Lyrics"),
+    ARTWORK("Artwork")
+}
+
+enum class LibraryFabAction(val label: String) {
+    NONE("None"),
+    PLAY("Play"),
+    SHUFFLE("Shuffle"),
+    PLAY_NEXT("Play Next"),
+    PLAY_LAST("Play Last"),
+    SEARCH("Search")
+}
+
+@Serializable
+@Immutable
+data class AudioBookmark(
+    val songId: Long,
+    val songTitle: String = "",
+    val positionMs: Long,
+    val createdAtMs: Long
+)
+
+@Serializable
+enum class BackgroundApplyTarget(val label: String) {
+    BOTH("Both"),
+    APP_ONLY("App only"),
+    PLAYER_ONLY("Player only")
+}
+
+@Serializable
+enum class AppBackgroundWallpaper(val label: String, val description: String) {
+    NONE("None", "Clean solid Material background"),
+    AURORA_WAVES("Aurora Waves", "Flowing translucent ribbon waves in your accent hues"),
+    SOFT_ORBS("Soft Orbs", "Luminous layered radial spheres drifting across the screen"),
+    GEOMETRIC_MESH("Geo Mesh", "Crisp code-drawn wireframe triangles and glowing nodes"),
+    TOPOGRAPHIC("Contours", "Minimal topographic contour rings tuned to theme colors"),
+    PRISM_RIBBONS("Prism", "Diagonal layered glass ribbons with subtle sheen"),
+    STARFIELD_NEBULA("Nebula", "Layered cosmic clouds with delicate constellation stars"),
+    SILK_DUNES("Silk Dunes", "Smooth layered horizon curves with velvety gradient light"),
+    RADIAL_ECHO("Echo Rings", "Concentric acoustic pulse rings radiating softly outward"),
+    AURORA_CURTAIN("Curtain", "Vertical shimmering northern-lights beams fading downward"),
+    BOKEH_MIST("Bokeh", "Translucent depth-of-field discs with crisp glowing rims"),
+    HEX_HIVE("Hex Grid", "Subtle geometric honeycomb lattice with radial glow"),
+    HALFTONE_GRADIENT("Halftone", "Diagonal dot halftone fading smoothly across theme hues"),
+    DIAMOND_HALFTONE("Diamond Dots", "Rotated diamond halftone lattice with soft center fade"),
+    MAZE_CIRCUIT("Circuit Maze", "Geometric circuit-board maze traces and glowing pads"),
+    ART_DECO("Art Deco", "Symmetrical stepped fan arches in metallic theme tones"),
+    DOT_GRID("Polka Grid", "Rhythmic dot grid pattern softly tinted by your accent"),
+    SUNBURST_RAYS("Sunburst", "Asymmetric radiant light beams fanning from a soft glow"),
+    LIQUID_MARBLE("Marble", "Flowing fluid marble ribbons with delicate veined seams"),
+    ISOMETRIC_CUBES("Iso Cubes", "Architectural 3D isometric cubes with soft tonal shading"),
+    SOUND_SPECTRUM("Spectrum", "Sweeping acoustic waveforms with layered equalizer bars"),
+    CELESTIAL_ORBITS("Orbits", "Tilted planetary astrolabe arcs with luminous orbital nodes"),
+    SEIGAIHA_WAVES("Seigaiha", "Overlapping Japanese wave scales with misty depth fades"),
+    TERRAIN_LAYERS("Peaks", "Layered misty mountain ridges beneath a glowing moon"),
+    VORONOI_SHARDS("Crystal", "Faceted stained-glass mosaic shards with subtle light sheen"),
+    FLOW_FIELD("Currents", "Silky vector-field streamlines drifting across the screen"),
+    VINYL_GROOVES("Vinyl", "Fine concentric record grooves with a sweeping light sheen"),
+    ISLAMIC_RUB_EL_HIZB("Rub el Hizb", "Interlocking eight-point sacred star lattice"),
+    ISLAMIC_GIRIH_STAR("Girih Star", "Ten-point geometric rosette and woven strapwork"),
+    ISLAMIC_ARABESQUE_ARCH("Ogee Arch", "Pointed Moorish arches with delicate tracery"),
+    ISLAMIC_ZELLIJ_TILE("Zellij Tile", "Moroccan diamond and eight-fold star mosaic"),
+    ISLAMIC_KUFIC_LATTICE("Kufic Grid", "Balanced square Kufic geometric weave"),
+    ISLAMIC_MASHRABIYA("Mashrabiya", "Carved latticework screen with glowing voids"),
+    ISLAMIC_MUQARNAS("Muqarnas", "Layered honeycomb dome vault facets"),
+    ISLAMIC_CRESCENT_NIGHT("Crescent Sky", "Slender crescents and twinkling night stars"),
+    ISLAMIC_LOTUS_ROSETTE("Medallion", "Symmetrical scalloped arabesque medallions"),
+    ISLAMIC_HEX_ROSETTE("Six-Fold Star", "Classic Islamic hexagram and hexagon tessellation"),
+    GRADIENT_DAWN_MIST("Dawn Mist", "Soft blush peach melting into serene lavender sky"),
+    GRADIENT_OCEAN_BREEZE("Ocean Breeze", "Calm aqua seafoam blending into deep coastal teal"),
+    GRADIENT_LAVENDER_HAZE("Lavender Haze", "Dreamy lilac cloud drifting into dusty periwinkle"),
+    GRADIENT_PEACH_VELVET("Peach Velvet", "Warm apricot silk fading smoothly into rose cream"),
+    GRADIENT_SAGE_DEW("Sage Dew", "Fresh botanical sage easing into soft eucalyptus mist"),
+    GRADIENT_TWILIGHT_SILK("Twilight Silk", "Indigo dusk dissolving into plum and soft violet"),
+    GRADIENT_ROSE_QUARTZ("Rose Quartz", "Delicate blush petal tinted with cool pearl shimmer"),
+    GRADIENT_ARCTIC_SKY("Arctic Sky", "Crisp glacier blue melting into airy silver frost"),
+    GRADIENT_AMBER_GLOW("Amber Glow", "Golden honey horizon softening into warm sand"),
+    GRADIENT_MINT_CLOUD("Mint Cloud", "Breezy spearmint wash fading into pale sky blue")
+}
+

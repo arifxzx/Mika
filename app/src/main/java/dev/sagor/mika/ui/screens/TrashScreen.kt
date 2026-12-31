@@ -101,6 +101,7 @@ fun TrashScreen(
     currentVideoUri: String? = null,
     isPlayingVideo: Boolean = false,
     isRefreshing: Boolean = false,
+    autoPurge30Days: Boolean = false,
     onRefreshTrash: () -> Unit = {},
     onBack: () -> Unit,
     onPlayTrashedSong: (Song, List<Song>) -> Unit = { _, _ -> },
@@ -350,7 +351,7 @@ fun TrashScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TrashTab.entries.forEach { tab ->
@@ -443,7 +444,7 @@ fun TrashScreen(
                             .padding(32.dp)
                     )
                 } else {
-                    val listState = rememberLazyListState()
+                    val listState = dev.sagor.mika.ui.components.rememberPersistentLazyListState("trash_${activeTab.name}")
                     val orderedKeys = remember(visibleEntries) { visibleEntries.map { it.selectionKey } }
 
                     LazyColumn(
@@ -456,82 +457,13 @@ fun TrashScreen(
                                 selectedKeys = selectedKeys,
                                 isSelectionMode = isSelectionActive,
                                 dragSelectModeEnabled = dragSelectActive,
-                                itemIndexOffset = 1,
+                                itemIndexOffset = 0,
                                 onSelectionChange = { selectedKeys = it }
                             )
                             .testTag(if (activeTab == TrashTab.VIDEOS) "trash_videos_list" else "trash_screen"),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 140.dp),
+                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 140.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        item(key = "trash_header_banner") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MikaGlassSurface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    tintColor = accent,
-                                    tintStrength = 0.08f,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = MikaIcons.PlayLinear,
-                                            contentDescription = null,
-                                            tint = accent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = "Tap any item to preview in an isolated queue without affecting your main queue.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            when (activeTab) {
-                                                TrashTab.ALL -> {
-                                                    if (trashedSongs.isNotEmpty()) onRestoreAll()
-                                                    if (allTrashedVideos.isNotEmpty()) onRestoreAllVideos()
-                                                }
-                                                TrashTab.AUDIO -> onRestoreAll()
-                                                TrashTab.VIDEOS -> onRestoreAllVideos()
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(MikaIcons.Restore, null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Restore All", fontWeight = FontWeight.Bold)
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            pendingDeleteMixed = when (activeTab) {
-                                                TrashTab.ALL -> trashedSongs to allTrashedVideos
-                                                TrashTab.AUDIO -> trashedSongs to emptyList()
-                                                TrashTab.VIDEOS -> emptyList<Song>() to allTrashedVideos
-                                            }
-                                        },
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = dangerColor),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(MikaIcons.Trash, null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Empty Trash", fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
-
                         items(
                             items = visibleEntries,
                             key = { it.selectionKey },

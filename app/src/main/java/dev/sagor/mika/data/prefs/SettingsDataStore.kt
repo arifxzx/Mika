@@ -11,17 +11,22 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.stringSetPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
+import dev.sagor.mika.cache.CacheStorage
 import dev.sagor.mika.model.AlbumSortField
+import dev.sagor.mika.model.AppBackgroundWallpaper
 import dev.sagor.mika.model.AppIconPreset
 import dev.sagor.mika.model.AppSettings
+import dev.sagor.mika.model.LyricsCustomizationConfig
 import dev.sagor.mika.model.ArtistSortField
 import dev.sagor.mika.model.ArtworkGestureAction
+import dev.sagor.mika.model.BackgroundApplyTarget
 import dev.sagor.mika.model.BackgroundEffect
 import dev.sagor.mika.model.BottomNavDest
 import dev.sagor.mika.model.BottomNavMode
 import dev.sagor.mika.model.BottomNavStyle
+import dev.sagor.mika.model.NavBarPosition
 import dev.sagor.mika.model.CrossfadeStyle
 import dev.sagor.mika.model.DEFAULT_AUTO_KILL_IDLE_MINUTES
 import dev.sagor.mika.model.EqPreset
@@ -31,13 +36,20 @@ import dev.sagor.mika.model.FullPlayerConfig
 import dev.sagor.mika.model.GradientStyle
 import dev.sagor.mika.model.HomeSectionId
 import dev.sagor.mika.model.KillPlayerOnDismissMode
+import dev.sagor.mika.model.AudioBookmark
+import dev.sagor.mika.model.LibraryFabAction
 import dev.sagor.mika.model.LibraryTabStyle
 import dev.sagor.mika.model.MainTab
 import dev.sagor.mika.model.MikaFontOption
 import dev.sagor.mika.model.MiniPlayerConfig
+import dev.sagor.mika.model.NotificationActionButton
+import dev.sagor.mika.model.NotificationStyle
 import dev.sagor.mika.model.NotificationTapAction
+import dev.sagor.mika.model.PartyModeColorPreset
+import dev.sagor.mika.model.PipContentMode
 import dev.sagor.mika.model.PlaybackIconStyle
 import dev.sagor.mika.model.clampAutoKillIdleMinutes
+import dev.sagor.mika.model.defaultNotificationCustomButtons
 import dev.sagor.mika.model.PlayerBackgroundMode
 import dev.sagor.mika.model.PlayingTrackHighlightStyle
 import dev.sagor.mika.model.PlaylistSortField
@@ -48,25 +60,107 @@ import dev.sagor.mika.model.SortDirection
 import dev.sagor.mika.model.SortField
 import dev.sagor.mika.model.SoundControlSettings
 import dev.sagor.mika.model.StatsSectionId
+import dev.sagor.mika.model.SubpageHeaderStyle
 import dev.sagor.mika.model.TabLongPressAction
 import dev.sagor.mika.model.TabTapAction
 import dev.sagor.mika.model.ThemeMode
 import dev.sagor.mika.model.TrackSwipeAction
 import dev.sagor.mika.model.VideoOrientationMode
+import dev.sagor.mika.model.VideoSortField
 import dev.sagor.mika.model.WidgetConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
-private val Context.mikaDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "mika_preferences",
-    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
-)
+private object MikaPreferencesStore {
+    private const val FILE_NAME = "mika_preferences.preferences_pb"
+    private val stores = ConcurrentHashMap<String, DataStore<Preferences>>()
+    private val cleanupDone = ConcurrentHashMap<String, AtomicBoolean>()
+
+    fun legacyFile(context: Context): File =
+        File(File(context.applicationContext.filesDir, "datastore"), FILE_NAME)
+
+    fun targetFile(context: Context): File {
+        val appContext = context.applicationContext
+        val externalBase = runCatching { appContext.getExternalFilesDir(null) }.getOrNull()
+        // If external storage is unavailable, keep using the legacy internal file
+        // so existing user settings are never silently reset.
+        if (externalBase == null) return legacyFile(appContext)
+        val settingsDir = File(CacheStorage.baseDir(appContext), "settings")
+        if (!settingsDir.exists()) settingsDir.mkdirs()
+        return File(settingsDir, FILE_NAME)
+    }
+
+    fun get(context: Context): DataStore<Preferences> {
+        val appContext = context.applicationContext
+        val target = targetFile(appContext)
+        val key = runCatching { target.canonicalPath }.getOrDefault(target.absolutePath)
+        return stores.computeIfAbsent(key) {
+            val legacy = legacyFile(appContext)
+            if (legacy.absolutePath != target.absolutePath && legacy.exists() && !target.exists()) {
+                runCatching {
+                    target.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                    val tmp = File(target.parentFile, "$FILE_NAME.migrating.tmp")
+                    legacy.copyTo(tmp, overwrite = true)
+                    if (tmp.length() == legacy.length()) {
+                        if (!tmp.renameTo(target)) {
+                            tmp.copyTo(target, overwrite = true)
+                            tmp.delete()
+                        }
+                    } else {
+                        tmp.delete()
+                    }
+                }
+            }
+            val rawStore = PreferenceDataStoreFactory.create(
+                corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+                produceFile = { target }
+            )
+            if (legacy.absolutePath == target.absolutePath) {
+                rawStore
+            } else {
+                val cleaned = cleanupDone.computeIfAbsent(key) { AtomicBoolean(false) }
+                object : DataStore<Preferences> {
+                    override val data: Flow<Preferences> = rawStore.data.onEach {
+                        if (cleaned.compareAndSet(false, true)) {
+                            runCatching {
+                                if (legacy.exists() && target.exists() && target.length() > 0L) {
+                                    legacy.delete()
+                                    legacy.parentFile?.let { dir ->
+                                        if (dir.isDirectory && dir.listFiles().isNullOrEmpty()) {
+                                            dir.delete()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    override suspend fun updateData(
+                        transform: suspend (t: Preferences) -> Preferences
+                    ): Preferences = rawStore.updateData(transform)
+                }
+            }
+        }
+    }
+}
+
+private val Context.mikaDataStore: DataStore<Preferences>
+    get() = MikaPreferencesStore.get(this)
 
 private fun Float.finiteOr(default: Float): Float = if (isFinite()) this else default
 
@@ -118,6 +212,16 @@ class SettingsDataStore(private val context: Context) {
         val ON_NOTIFICATION_TAP = stringPreferencesKey("on_notification_tap")
         val DISMISSIBLE_MINIPLAYER = booleanPreferencesKey("dismissible_miniplayer")
         val AUTO_KILL_IDLE_MINUTES = intPreferencesKey("auto_kill_idle_minutes")
+        val NOTIFICATION_STYLE = stringPreferencesKey("notification_style")
+        val NOTIFICATION_LOCK_SCREEN_CONTROLS = booleanPreferencesKey("notification_lock_screen_controls")
+        val NOTIFICATION_SHOW_ARTWORK = booleanPreferencesKey("notification_show_artwork")
+        val NOTIFICATION_SHOW_PREVIOUS = booleanPreferencesKey("notification_show_previous")
+        val NOTIFICATION_SHOW_PLAY_PAUSE = booleanPreferencesKey("notification_show_play_pause")
+        val NOTIFICATION_SHOW_NEXT = booleanPreferencesKey("notification_show_next")
+        val NOTIFICATION_SHOW_FAVORITE = booleanPreferencesKey("notification_show_favorite")
+        val NOTIFICATION_SHOW_CLOSE = booleanPreferencesKey("notification_show_close")
+        val NOTIFICATION_CUSTOM_BUTTONS = stringPreferencesKey("notification_custom_buttons")
+        val AUDIO_BOOKMARKS_JSON = stringPreferencesKey("audio_bookmarks_json")
 
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val PLAYBACK_PITCH = floatPreferencesKey("playback_pitch")
@@ -150,6 +254,7 @@ class SettingsDataStore(private val context: Context) {
         val TAB_TAP_ACTION = stringPreferencesKey("tab_tap_action")
         val TAB_LONG_PRESS_ACTION = stringPreferencesKey("tab_long_press_action")
         val EXCLUDED_FOLDERS = stringSetPreferencesKey("excluded_folders")
+        val PINNED_PLAYLIST_KEYS = stringSetPreferencesKey("pinned_playlist_keys")
         val INCLUDED_FOLDER_URIS = stringSetPreferencesKey("included_folder_uris")
         val VIDEO_FOLDER_URIS = stringSetPreferencesKey("video_folder_uris")
         val HIDDEN_VIDEO_URIS = stringSetPreferencesKey("hidden_video_uris")
@@ -160,7 +265,17 @@ class SettingsDataStore(private val context: Context) {
         val OBEY_NO_MEDIA = booleanPreferencesKey("obey_nomedia")
         val AUTO_SCAN_STARTUP = booleanPreferencesKey("auto_scan_startup")
         val EXTENSION_BLACKLIST = stringSetPreferencesKey("extension_blacklist")
+        val EXTENSION_BLACKLIST_ENABLED = booleanPreferencesKey("extension_blacklist_enabled")
         val GROUP_ARTWORK_BY_ALBUM = booleanPreferencesKey("group_artwork_by_album")
+        val ENABLE_ARTWORK_CACHE = booleanPreferencesKey("enable_artwork_cache")
+        val UNIQUE_ARTWORK_HASH = booleanPreferencesKey("unique_artwork_hash")
+        val FORCE_SQUARED_TRACK_THUMBNAIL = booleanPreferencesKey("force_squared_track_thumbnail")
+        val TRACK_THUMBNAIL_SIZE_DP = intPreferencesKey("track_thumbnail_size_dp")
+        val TRACK_TILE_HEIGHT_DP = intPreferencesKey("track_tile_height_dp")
+        val ALBUM_HEADER_STYLE = stringPreferencesKey("album_header_style")
+        val ARTIST_HEADER_STYLE = stringPreferencesKey("artist_header_style")
+        val GENRE_HEADER_STYLE = stringPreferencesKey("genre_header_style")
+        val PLAYLIST_HEADER_STYLE = stringPreferencesKey("playlist_header_style")
         val SHOW_ACTUAL_ARTWORK_RATIO = booleanPreferencesKey("show_actual_artwork_ratio")
         val SHOW_ACTUAL_ARTWORK_LISTS = booleanPreferencesKey("show_actual_artwork_lists")
         val SHOW_LIKE_BUTTON_IN_LIST = booleanPreferencesKey("show_like_button_in_list")
@@ -179,11 +294,15 @@ class SettingsDataStore(private val context: Context) {
         val APPLY_COLOR_ON_APP = booleanPreferencesKey("apply_color_on_app")
         val APPLY_COLOR_ON_PLAYER = booleanPreferencesKey("apply_color_on_player")
         val APP_ICON_PRESET = stringPreferencesKey("app_icon_preset")
+        val AUTO_PURGE_TRASH_30_DAYS = booleanPreferencesKey("auto_purge_trash_30_days")
 
         val AUTO_SCAN_AUDIO = booleanPreferencesKey("auto_scan_audio")
         val AUTO_SCAN_VIDEO = booleanPreferencesKey("auto_scan_video")
         val INCLUDE_VIDEOS_IN_LIBRARY = booleanPreferencesKey("include_videos_in_library")
         val VIDEO_GRID_VIEW = booleanPreferencesKey("video_grid_view")
+        val VIDEO_VIEW_MODE = stringPreferencesKey("video_view_mode")
+        val VIDEO_SORT_FIELD = stringPreferencesKey("video_sort_field")
+        val VIDEO_SORT_DIRECTION = stringPreferencesKey("video_sort_direction")
         val REMEMBER_VIDEO_POSITION = booleanPreferencesKey("remember_video_position")
         val AUTO_ROTATE_VIDEO = booleanPreferencesKey("auto_rotate_video")
         val DEFAULT_VIDEO_SPEED = floatPreferencesKey("default_video_speed")
@@ -248,25 +367,73 @@ class SettingsDataStore(private val context: Context) {
         val BOTTOM_NAV_MODE = stringPreferencesKey("bottom_nav_mode")
         val HIDE_TOP_LIBRARY_TABS = booleanPreferencesKey("hide_top_library_tabs")
         val BOTTOM_NAV_STYLE = stringPreferencesKey("bottom_nav_style")
+        val NAV_BAR_POSITION = stringPreferencesKey("nav_bar_position")
         val BOTTOM_NAV_ORDER = stringPreferencesKey("bottom_nav_order")
         val HIDDEN_BOTTOM_NAV_ITEMS = stringPreferencesKey("hidden_bottom_nav_items")
+        val LIBRARY_FAB_ACTION = stringPreferencesKey("library_fab_action")
+        val ENABLED_PIP_MODES = stringSetPreferencesKey("enabled_pip_modes")
         val WIDGET_CONFIG_JSON = stringPreferencesKey("widget_config_json")
         val MINI_PLAYER_CONFIG_JSON = stringPreferencesKey("mini_player_config_json")
         val FULL_PLAYER_CONFIG_JSON = stringPreferencesKey("full_player_config_json")
+        val LYRICS_CONFIG_JSON = stringPreferencesKey("lyrics_config_json")
+        val APP_BG_WALLPAPER = stringPreferencesKey("app_bg_wallpaper")
+        val APP_BG_APPLY_TARGET = stringPreferencesKey("app_bg_apply_target")
+        val APP_BG_BLUR_ENABLED = booleanPreferencesKey("app_bg_blur_enabled")
+        val APP_BG_BLUR_INTENSITY = floatPreferencesKey("app_bg_blur_intensity")
+        val APP_BG_ANIMATED = booleanPreferencesKey("app_bg_animated")
+        val APP_BG_ANIMATION_SPEED = floatPreferencesKey("app_bg_animation_speed")
+        val USER_PROFILE_NAME = stringPreferencesKey("user_profile_name")
+        val USER_PROFILE_BIO = stringPreferencesKey("user_profile_bio")
+        val USER_PROFILE_AVATAR_URI = stringPreferencesKey("user_profile_avatar_uri")
         val SOUND_CONTROL_JSON = stringPreferencesKey("sound_control_json")
+        val HAS_NORMALIZED_DUPLICATE_PLAYLISTS = booleanPreferencesKey("has_normalized_duplicate_PLAYLISTS")
+        val PARTY_MODE_ENABLED = booleanPreferencesKey("party_mode_enabled")
+        val PARTY_MODE_EDGE_COLORS_SWITCHING = booleanPreferencesKey("party_mode_edge_colors_switching")
+        val PARTY_MODE_PULSE_ENABLED = booleanPreferencesKey("party_mode_pulse_enabled")
+        val PARTY_MODE_COLOR_PRESET = stringPreferencesKey("party_mode_color_preset")
+        val PARTY_MODE_THICKNESS_DP = floatPreferencesKey("party_mode_thickness_dp")
+        val PARTY_MODE_ROTATION_ENABLED = booleanPreferencesKey("party_mode_rotation_enabled")
+        val PARTY_MODE_ROTATION_SPEED = floatPreferencesKey("party_mode_rotation_speed")
+        val FLOATING_MINI_PLAYER_ENABLED = booleanPreferencesKey("floating_mini_player_enabled")
+        val RESUME_UI_ENABLED = booleanPreferencesKey("resume_ui_enabled")
+        val LAST_PLAYED_ALBUM_ID = longPreferencesKey("last_played_album_id")
+        val LAST_PLAYED_ARTIST_ID = longPreferencesKey("last_played_artist_id")
+        val LAST_PLAYED_GENRE_NAME = stringPreferencesKey("last_played_genre_name")
+        val LAST_PLAYED_SONG_ID = longPreferencesKey("last_played_song_id")
+        val LAST_PLAYED_PLAYLIST_KEY = stringPreferencesKey("last_played_playlist_key")
     }
 
     private val defaultLibraryTabs = listOf(
         MainTab.SONGS,
-        MainTab.PLAYLISTS,
         MainTab.ALBUMS,
         MainTab.ARTISTS,
         MainTab.GENRES
     )
 
+    val lastPlayedAlbumIdFlow: Flow<Long> = context.mikaDataStore.data.map { prefs ->
+        prefs[Keys.LAST_PLAYED_ALBUM_ID] ?: -1L
+    }
+
+    val lastPlayedArtistIdFlow: Flow<Long> = context.mikaDataStore.data.map { prefs ->
+        prefs[Keys.LAST_PLAYED_ARTIST_ID] ?: -1L
+    }
+
+    val lastPlayedGenreNameFlow: Flow<String> = context.mikaDataStore.data.map { prefs ->
+        prefs[Keys.LAST_PLAYED_GENRE_NAME] ?: ""
+    }
+
+    val lastPlayedSongIdFlow: Flow<Long> = context.mikaDataStore.data.map { prefs ->
+        prefs[Keys.LAST_PLAYED_SONG_ID] ?: -1L
+    }
+
+    val lastPlayedPlaylistKeyFlow: Flow<String> = context.mikaDataStore.data.map { prefs ->
+        prefs[Keys.LAST_PLAYED_PLAYLIST_KEY] ?: ""
+    }
+
     val settingsFlow: Flow<AppSettings> = context.mikaDataStore.data.map { prefs ->
         val rawTabs = prefs[Keys.ENABLED_TABS]
             ?.split(",")
+            ?.filter { it.isNotBlank() && it != "PLAYLISTS" }
             ?.mapNotNull { name -> runCatching { MainTab.valueOf(name) }.getOrNull() }
             ?.distinct()
         val enabledTabs = if (rawTabs.isNullOrEmpty()) {
@@ -275,9 +442,10 @@ class SettingsDataStore(private val context: Context) {
             rawTabs.ifEmpty { defaultLibraryTabs }
         }
         val parsedDefaultTab = prefs[Keys.DEFAULT_TAB]
+            ?.takeIf { it != "PLAYLISTS" }
             ?.let { runCatching { MainTab.valueOf(it) }.getOrNull() }
             ?.takeIf { it in enabledTabs }
-            ?: enabledTabs.first()
+            ?: (MainTab.SONGS.takeIf { it in enabledTabs } ?: enabledTabs.first())
 
         val rawNavOrder = prefs[Keys.BOTTOM_NAV_ORDER]
             ?.split(",")
@@ -288,15 +456,15 @@ class SettingsDataStore(private val context: Context) {
         } else {
             (rawNavOrder + BottomNavDest.entries.filter { it !in rawNavOrder })
         }
-        val hiddenBottomNavItems = (prefs[Keys.HIDDEN_BOTTOM_NAV_ITEMS]
-            ?.split(",")
-            ?.filter { it.isNotBlank() }
-            ?.mapNotNull { name -> runCatching { BottomNavDest.valueOf(name) }.getOrNull() }
-            ?.toSet()
-            ?: emptySet())
-            .let { hidden ->
-                if (hidden.size >= BottomNavDest.entries.size) hidden - BottomNavDest.HOME else hidden
-            }
+        val hiddenBottomNavItems = dev.sagor.mika.model.normalizeHiddenBottomNavItems(
+            order = bottomNavOrder,
+            hidden = prefs[Keys.HIDDEN_BOTTOM_NAV_ITEMS]
+                ?.split(",")
+                ?.filter { it.isNotBlank() }
+                ?.mapNotNull { name -> runCatching { BottomNavDest.valueOf(name) }.getOrNull() }
+                ?.toSet()
+                ?: dev.sagor.mika.model.defaultHiddenBottomNavItems
+        )
 
         val rawStatsOrder = prefs[Keys.STATS_SECTION_ORDER]
             ?.split(",")
@@ -308,15 +476,18 @@ class SettingsDataStore(private val context: Context) {
         } else {
             (rawStatsOrder + StatsSectionId.entries.filter { it !in rawStatsOrder })
         }
-        val hiddenStatsSections = (prefs[Keys.HIDDEN_STATS_SECTIONS]
-            ?.split(",")
-            ?.filter { it.isNotBlank() }
-            ?.mapNotNull { name -> runCatching { StatsSectionId.valueOf(name) }.getOrNull() }
-            ?.toSet()
-            ?: emptySet())
-            .let { hidden ->
-                if (hidden.size >= StatsSectionId.entries.size) hidden - StatsSectionId.OVERVIEW else hidden
-            }
+        val rawHiddenStats = prefs[Keys.HIDDEN_STATS_SECTIONS]
+        val hiddenStatsSections = (if (rawHiddenStats == null) {
+            dev.sagor.mika.model.defaultHiddenStatsSections
+        } else {
+            rawHiddenStats
+                .split(",")
+                .filter { it.isNotBlank() }
+                .mapNotNull { name -> runCatching { StatsSectionId.valueOf(name) }.getOrNull() }
+                .toSet()
+        }).let { hidden ->
+            if (hidden.size >= StatsSectionId.entries.size) hidden - StatsSectionId.OVERVIEW else hidden
+        }
 
         val rawHomeOrder = prefs[Keys.HOME_SECTION_ORDER]
             ?.split(",")
@@ -353,6 +524,22 @@ class SettingsDataStore(private val context: Context) {
         val parsedFullPlayerConfig = (prefs[Keys.FULL_PLAYER_CONFIG_JSON]?.let { raw ->
             decodeFullPlayerConfigResilient(raw)
         } ?: FullPlayerConfig()).sanitized()
+        val parsedLyricsConfig = (prefs[Keys.LYRICS_CONFIG_JSON]?.let { raw ->
+            runCatching { widgetJson.decodeFromString<LyricsCustomizationConfig>(raw) }.getOrNull()
+        } ?: LyricsCustomizationConfig()).sanitized()
+        val parsedAppWallpaper = prefs[Keys.APP_BG_WALLPAPER]?.let { raw ->
+            runCatching { AppBackgroundWallpaper.valueOf(raw) }.getOrNull()
+        } ?: AppBackgroundWallpaper.NONE
+        val parsedAppBgApplyTarget = prefs[Keys.APP_BG_APPLY_TARGET]?.let { raw ->
+            runCatching { BackgroundApplyTarget.valueOf(raw) }.getOrNull()
+        } ?: BackgroundApplyTarget.BOTH
+        val parsedAppBgBlurEnabled = prefs[Keys.APP_BG_BLUR_ENABLED] ?: true
+        val parsedAppBgBlurIntensity = (prefs[Keys.APP_BG_BLUR_INTENSITY] ?: 0.5f).coerceIn(0f, 1f)
+        val parsedAppBgAnimated = prefs[Keys.APP_BG_ANIMATED] ?: false
+        val parsedAppBgAnimSpeed = (prefs[Keys.APP_BG_ANIMATION_SPEED] ?: 1.0f).coerceIn(0.3f, 2.5f)
+        val parsedUserProfileName = prefs[Keys.USER_PROFILE_NAME]?.takeIf { it.isNotBlank() } ?: "Music Lover"
+        val parsedUserProfileBio = prefs[Keys.USER_PROFILE_BIO] ?: "Personal listening dashboard"
+        val parsedUserProfileAvatarUri = prefs[Keys.USER_PROFILE_AVATAR_URI] ?: ""
         val parsedSoundControl = (prefs[Keys.SOUND_CONTROL_JSON]?.let { raw ->
             runCatching { widgetJson.decodeFromString<SoundControlSettings>(raw) }.getOrNull()
         } ?: SoundControlSettings()).sanitized()
@@ -369,6 +556,17 @@ class SettingsDataStore(private val context: Context) {
             pickColorsFromWallpaper = prefs[Keys.PICK_COLORS_WALLPAPER] ?: false,
             forceMiniPlayerTrackColors = prefs[Keys.FORCE_MINI_TRACK_COLORS] ?: false,
             usePitchBlack = prefs[Keys.USE_PITCH_BLACK] ?: false,
+            partyModeEnabled = prefs[Keys.PARTY_MODE_ENABLED] ?: false,
+            partyModeEdgeColorsSwitching = prefs[Keys.PARTY_MODE_EDGE_COLORS_SWITCHING] ?: false,
+            partyModePulseEnabled = prefs[Keys.PARTY_MODE_PULSE_ENABLED] ?: true,
+            partyModeColorPreset = prefs[Keys.PARTY_MODE_COLOR_PRESET]
+                ?.let { raw -> runCatching { PartyModeColorPreset.valueOf(raw) }.getOrNull() }
+                ?: PartyModeColorPreset.THEME,
+            partyModeThicknessDp = (prefs[Keys.PARTY_MODE_THICKNESS_DP] ?: 3.5f).coerceIn(1.5f, 10f),
+            partyModeRotationEnabled = prefs[Keys.PARTY_MODE_ROTATION_ENABLED] ?: true,
+            partyModeRotationSpeed = (prefs[Keys.PARTY_MODE_ROTATION_SPEED] ?: 1.0f).coerceIn(0.25f, 3.0f),
+            floatingMiniPlayerEnabled = prefs[Keys.FLOATING_MINI_PLAYER_ENABLED] ?: false,
+            resumeUiEnabled = prefs[Keys.RESUME_UI_ENABLED] ?: false,
             gradientStyle = prefs[Keys.GRADIENT_STYLE]?.let { runCatching { GradientStyle.valueOf(it) }.getOrNull() }
                 ?: GradientStyle.AURORA_DUAL,
             applyGradientToMiniPlayer = prefs[Keys.GRADIENT_MINI_PLAYER] ?: true,
@@ -403,26 +601,49 @@ class SettingsDataStore(private val context: Context) {
             autoKillIdleMinutes = clampAutoKillIdleMinutes(
                 prefs[Keys.AUTO_KILL_IDLE_MINUTES] ?: DEFAULT_AUTO_KILL_IDLE_MINUTES
             ),
+            notificationStyle = prefs[Keys.NOTIFICATION_STYLE]?.let {
+                runCatching { NotificationStyle.valueOf(it) }.getOrNull()
+            } ?: NotificationStyle.MEDIA_DEFAULT,
+            showNotificationControlsOnLockScreen = prefs[Keys.NOTIFICATION_LOCK_SCREEN_CONTROLS] ?: true,
+            showNotificationArtwork = prefs[Keys.NOTIFICATION_SHOW_ARTWORK] ?: true,
+            notificationShowPrevious = prefs[Keys.NOTIFICATION_SHOW_PREVIOUS] ?: true,
+            notificationShowPlayPause = prefs[Keys.NOTIFICATION_SHOW_PLAY_PAUSE] ?: true,
+            notificationShowNext = prefs[Keys.NOTIFICATION_SHOW_NEXT] ?: true,
+            notificationShowFavorite = prefs[Keys.NOTIFICATION_SHOW_FAVORITE] ?: true,
+            notificationShowClose = prefs[Keys.NOTIFICATION_SHOW_CLOSE] ?: true,
+            notificationCustomButtons = prefs[Keys.NOTIFICATION_CUSTOM_BUTTONS]?.let { raw ->
+                if (raw.isBlank()) {
+                    emptyList()
+                } else {
+                    raw.split(",")
+                        .filter { it.isNotBlank() }
+                        .mapNotNull { runCatching { NotificationActionButton.valueOf(it) }.getOrNull() }
+                        .distinct()
+                }
+            } ?: buildList {
+                if (prefs[Keys.NOTIFICATION_SHOW_FAVORITE] != false) add(NotificationActionButton.FAVORITE)
+                if (prefs[Keys.NOTIFICATION_SHOW_CLOSE] != false) add(NotificationActionButton.STOP)
+            },
             playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).finiteOr(1.0f).coerceIn(0.25f, 2.5f),
             playbackPitch = (prefs[Keys.PLAYBACK_PITCH] ?: 1.0f).finiteOr(1.0f).coerceIn(0.5f, 2.0f),
             skipIntervalSec = (prefs[Keys.SKIP_INTERVAL_SEC] ?: 10).coerceIn(3, 60),
             rememberLastPosition = prefs[Keys.REMEMBER_LAST_POSITION] ?: true,
             showLyricsBadges = prefs[Keys.SHOW_LYRICS_BADGES] ?: true,
-            fontScale = (prefs[Keys.FONT_SCALE] ?: 0.95f).finiteOr(0.95f).coerceIn(0.85f, 1.30f),
+            fontScale = (prefs[Keys.FONT_SCALE] ?: 0.90f).finiteOr(0.90f).coerceIn(0.85f, 1.30f),
             generalFont = prefs[Keys.GENERAL_FONT]?.let { runCatching { MikaFontOption.valueOf(it) }.getOrNull() }
                 ?: MikaFontOption.LEXEND_DECA,
             headingFont = prefs[Keys.HEADING_FONT]?.let { runCatching { MikaFontOption.valueOf(it) }.getOrNull() }
                 ?: MikaFontOption.LEXEND_DECA,
-            appIconScale = (prefs[Keys.APP_ICON_SCALE] ?: 0.95f).finiteOr(0.95f).coerceIn(0.80f, 1.30f),
+            appIconScale = (prefs[Keys.APP_ICON_SCALE] ?: 0.90f).finiteOr(0.90f).coerceIn(0.80f, 1.30f),
             cornerRadiusDp = (prefs[Keys.CORNER_RADIUS_DP] ?: 12).coerceIn(4, 28),
             seekBarStyle = prefs[Keys.SEEK_BAR_STYLE]
                 ?.let { raw ->
-                    if (raw == "TICK_RULER") SeekBarStyle.SLEEK_CAPSULE
+                    if (raw == "TICK_RULER" || raw == "LIVE_FLOW_WAVEFORM") SeekBarStyle.REAL_WAVEFORM
                     else runCatching { SeekBarStyle.valueOf(raw) }.getOrNull()
                 }
                 ?: parsedFullPlayerConfig.seekBarStyle,
             showActualWaveformSeekbar = prefs[Keys.SHOW_ACTUAL_WAVEFORM] ?: false,
-            showLiveWaveformSeekbar = prefs[Keys.SHOW_LIVE_WAVEFORM] ?: false,
+            showLiveWaveformSeekbar = false,
             playbackIconStyle = prefs[Keys.PLAYBACK_ICON_STYLE]
                 ?.let { runCatching { PlaybackIconStyle.valueOf(it) }.getOrNull() }
                 ?: PlaybackIconStyle.BROKEN,
@@ -433,6 +654,7 @@ class SettingsDataStore(private val context: Context) {
             tabLongPressAction = prefs[Keys.TAB_LONG_PRESS_ACTION]?.let { runCatching { TabLongPressAction.valueOf(it) }.getOrNull() }
                 ?: TabLongPressAction.CUSTOMIZE_TABS,
             excludedFolders = prefs[Keys.EXCLUDED_FOLDERS] ?: emptySet(),
+            pinnedPlaylistKeys = prefs[Keys.PINNED_PLAYLIST_KEYS] ?: emptySet(),
             includedFolderUris = prefs[Keys.INCLUDED_FOLDER_URIS] ?: emptySet(),
             videoFolderUris = prefs[Keys.VIDEO_FOLDER_URIS] ?: emptySet(),
             hiddenVideoUris = prefs[Keys.HIDDEN_VIDEO_URIS] ?: emptySet(),
@@ -443,7 +665,22 @@ class SettingsDataStore(private val context: Context) {
             obeyNoMedia = prefs[Keys.OBEY_NO_MEDIA] ?: true,
             autoScanOnStartup = prefs[Keys.AUTO_SCAN_STARTUP] ?: true,
             extensionBlacklist = prefs[Keys.EXTENSION_BLACKLIST] ?: emptySet(),
+            extensionBlacklistEnabled = prefs[Keys.EXTENSION_BLACKLIST_ENABLED]
+                ?: ((prefs[Keys.EXTENSION_BLACKLIST] ?: emptySet()).isNotEmpty()),
             groupArtworkByAlbum = prefs[Keys.GROUP_ARTWORK_BY_ALBUM] ?: false,
+            enableArtworkCache = prefs[Keys.ENABLE_ARTWORK_CACHE] ?: true,
+            uniqueArtworkHash = prefs[Keys.UNIQUE_ARTWORK_HASH] ?: true,
+            forceSquaredTrackThumbnail = prefs[Keys.FORCE_SQUARED_TRACK_THUMBNAIL] ?: false,
+            trackThumbnailSizeDp = (prefs[Keys.TRACK_THUMBNAIL_SIZE_DP] ?: 0).let { if (it <= 0) 0 else it.coerceIn(36, 80) },
+            trackTileHeightDp = (prefs[Keys.TRACK_TILE_HEIGHT_DP] ?: 0).let { if (it <= 0) 0 else it.coerceIn(48, 96) },
+            albumHeaderStyle = prefs[Keys.ALBUM_HEADER_STYLE]?.let { runCatching { SubpageHeaderStyle.valueOf(it) }.getOrNull() }
+                ?: SubpageHeaderStyle.COMPACT,
+            artistHeaderStyle = prefs[Keys.ARTIST_HEADER_STYLE]?.let { runCatching { SubpageHeaderStyle.valueOf(it) }.getOrNull() }
+                ?: SubpageHeaderStyle.COMPACT,
+            genreHeaderStyle = prefs[Keys.GENRE_HEADER_STYLE]?.let { runCatching { SubpageHeaderStyle.valueOf(it) }.getOrNull() }
+                ?: SubpageHeaderStyle.COMPACT,
+            playlistHeaderStyle = prefs[Keys.PLAYLIST_HEADER_STYLE]?.let { runCatching { SubpageHeaderStyle.valueOf(it) }.getOrNull() }
+                ?: SubpageHeaderStyle.COMPACT,
             showActualArtworkRatio = prefs[Keys.SHOW_ACTUAL_ARTWORK_RATIO] ?: false,
             showActualArtworkInLists = prefs[Keys.SHOW_ACTUAL_ARTWORK_LISTS] ?: false,
             showLikeButtonInList = prefs[Keys.SHOW_LIKE_BUTTON_IN_LIST] ?: false,
@@ -470,6 +707,14 @@ class SettingsDataStore(private val context: Context) {
             autoScanVideo = prefs[Keys.AUTO_SCAN_VIDEO] ?: true,
             includeVideosInLibrary = prefs[Keys.INCLUDE_VIDEOS_IN_LIBRARY] ?: false,
             videoGridView = prefs[Keys.VIDEO_GRID_VIEW] ?: false,
+            videoViewMode = prefs[Keys.VIDEO_VIEW_MODE]
+                ?: if (prefs[Keys.VIDEO_GRID_VIEW] == true) "GRID" else "LIST",
+            videoSortField = prefs[Keys.VIDEO_SORT_FIELD]?.let {
+                runCatching { VideoSortField.valueOf(it) }.getOrNull()
+            } ?: VideoSortField.DATE_ADDED,
+            videoSortDirection = prefs[Keys.VIDEO_SORT_DIRECTION]?.let {
+                runCatching { SortDirection.valueOf(it) }.getOrNull()
+            } ?: SortDirection.DESCENDING,
             rememberVideoPosition = prefs[Keys.REMEMBER_VIDEO_POSITION] ?: true,
             autoRotateVideo = prefs[Keys.AUTO_ROTATE_VIDEO] ?: true,
             defaultVideoSpeed = (prefs[Keys.DEFAULT_VIDEO_SPEED] ?: 1.0f).finiteOr(1.0f).coerceIn(0.25f, 2.5f),
@@ -486,7 +731,7 @@ class SettingsDataStore(private val context: Context) {
                 runCatching { VideoOrientationMode.valueOf(it) }.getOrNull()
             } ?: VideoOrientationMode.VIDEO,
             enableBlurEffect = prefs[Keys.ENABLE_BLUR_EFFECT] ?: false,
-            enableGlowEffect = prefs[Keys.ENABLE_GLOW_EFFECT] ?: true,
+            enableGlowEffect = prefs[Keys.ENABLE_GLOW_EFFECT] ?: false,
             enableParallaxEffect = prefs[Keys.ENABLE_PARALLAX_EFFECT] ?: false,
             backgroundEffect = prefs[Keys.BACKGROUND_EFFECT]?.let { runCatching { BackgroundEffect.valueOf(it) }.getOrNull() }
                 ?: BackgroundEffect.NONE,
@@ -542,33 +787,56 @@ class SettingsDataStore(private val context: Context) {
                 ?: ArtistSortField.NAME,
             artistSortDirection = prefs[Keys.ARTIST_SORT_DIRECTION]?.let { runCatching { SortDirection.valueOf(it) }.getOrNull() }
                 ?: SortDirection.ASCENDING,
-            showBottomNavBar = prefs[Keys.SHOW_BOTTOM_NAV_BAR] ?: false,
+            showBottomNavBar = prefs[Keys.SHOW_BOTTOM_NAV_BAR] ?: true,
             bottomNavMode = prefs[Keys.BOTTOM_NAV_MODE]?.let { runCatching { BottomNavMode.valueOf(it) }.getOrNull() }
                 ?: BottomNavMode.DESTINATIONS,
-            hideTopLibraryTabs = prefs[Keys.HIDE_TOP_LIBRARY_TABS] ?: false,
+            hideTopLibraryTabs = prefs[Keys.HIDE_TOP_LIBRARY_TABS] ?: true,
             bottomNavStyle = prefs[Keys.BOTTOM_NAV_STYLE]?.let { runCatching { BottomNavStyle.valueOf(it) }.getOrNull() }
-                ?: BottomNavStyle.CAPSULE_DOCK,
+                ?: BottomNavStyle.CLASSIC_BAR,
+            navBarPosition = prefs[Keys.NAV_BAR_POSITION]?.let { runCatching { NavBarPosition.valueOf(it) }.getOrNull() }
+                ?: NavBarPosition.BOTTOM,
             bottomNavOrder = bottomNavOrder,
             hiddenBottomNavItems = hiddenBottomNavItems,
+            libraryFabAction = prefs[Keys.LIBRARY_FAB_ACTION]?.let {
+                runCatching { LibraryFabAction.valueOf(it) }.getOrNull()
+            } ?: LibraryFabAction.NONE,
+            enabledPipModes = (prefs[Keys.ENABLED_PIP_MODES] ?: emptySet())
+                .mapNotNull { runCatching { PipContentMode.valueOf(it) }.getOrNull() }
+                .toSet(),
             allowSimultaneousPlayback = prefs[Keys.ALLOW_SIMULTANEOUS_PLAYBACK] ?: false,
             autoBackupIntervalDays = (prefs[Keys.AUTO_BACKUP_INTERVAL_DAYS] ?: 0).coerceIn(0, 90),
             lastAutoBackupAtMs = prefs[Keys.LAST_AUTO_BACKUP_AT_MS] ?: 0L,
             backupLocationUri = prefs[Keys.BACKUP_LOCATION_URI] ?: "",
-            backupLocationLabel = (prefs[Keys.BACKUP_LOCATION_LABEL] ?: "Internal Storage/Mika/Backups").let {
-                if (it == "/mika/backup" || it == "0/Mika/Backup") "Internal Storage/Mika/Backups" else it
+            backupLocationLabel = (prefs[Keys.BACKUP_LOCATION_LABEL] ?: "Internal Storage/Mika Player/Backups").let {
+                if (it == "/mika/backup" || it == "0/Mika/Backup" || it == "Internal Storage/Mika/Backups") {
+                    "Internal Storage/Mika Player/Backups"
+                } else {
+                    it
+                }
             },
             appIconPreset = prefs[Keys.APP_ICON_PRESET]?.let { raw ->
                 when (raw) {
                     "MIKA_GIRL" -> AppIconPreset.GIRL
                     "VIOLET_LINE" -> AppIconPreset.HEADPHONE_M
-                    "CLASSIC", "PRISM_PULSE", "AURORA_GLASS", "MONO_OUTLINE", "CUSTOM" -> AppIconPreset.BOY
+                    "BLUE", "CLASSIC", "PRISM_PULSE", "AURORA_GLASS", "MONO_OUTLINE", "CUSTOM", "EMERALD", "SUNSET", "OCEAN" -> AppIconPreset.DEFAULT
                     else -> runCatching { AppIconPreset.valueOf(raw) }.getOrNull()
                 }
-            } ?: AppIconPreset.BOY,
+            } ?: AppIconPreset.DEFAULT,
             widgetConfig = parsedWidgetConfig,
             miniPlayerConfig = parsedMiniPlayerConfig,
             fullPlayerConfig = parsedFullPlayerConfig,
-            soundControl = parsedSoundControl
+            lyricsConfig = parsedLyricsConfig,
+            appBackgroundWallpaper = parsedAppWallpaper,
+            appBackgroundApplyTarget = parsedAppBgApplyTarget,
+            appBackgroundBlurEnabled = parsedAppBgBlurEnabled,
+            appBackgroundBlurIntensity = parsedAppBgBlurIntensity,
+            appBackgroundAnimated = parsedAppBgAnimated,
+            appBackgroundAnimationSpeed = parsedAppBgAnimSpeed,
+            userProfileName = parsedUserProfileName,
+            userProfileBio = parsedUserProfileBio,
+            userProfileAvatarUri = parsedUserProfileAvatarUri,
+            soundControl = parsedSoundControl,
+            autoPurgeTrash30Days = prefs[Keys.AUTO_PURGE_TRASH_30_DAYS] ?: false
         )
     }
 
@@ -586,6 +854,49 @@ class SettingsDataStore(private val context: Context) {
         )
     }
 
+    val audioBookmarksFlow: Flow<List<AudioBookmark>> = context.mikaDataStore.data
+        .map { prefs ->
+            prefs[Keys.AUDIO_BOOKMARKS_JSON]?.let { raw ->
+                runCatching { widgetJson.decodeFromString<List<AudioBookmark>>(raw) }.getOrNull()
+            } ?: emptyList()
+        }
+        .distinctUntilChanged()
+
+    suspend fun addAudioBookmark(songId: Long, songTitle: String, positionMs: Long) {
+        context.mikaDataStore.edit { prefs ->
+            val current = prefs[Keys.AUDIO_BOOKMARKS_JSON]?.let { raw ->
+                runCatching { widgetJson.decodeFromString<List<AudioBookmark>>(raw) }.getOrNull()
+            } ?: emptyList()
+            val entry = AudioBookmark(
+                songId = songId,
+                songTitle = songTitle,
+                positionMs = positionMs.coerceAtLeast(0L),
+                createdAtMs = System.currentTimeMillis()
+            )
+            val updated = (listOf(entry) + current.filterNot {
+                it.songId == songId && kotlin.math.abs(it.positionMs - positionMs) < 1500L
+            }).take(100)
+            prefs[Keys.AUDIO_BOOKMARKS_JSON] = widgetJson.encodeToString(updated)
+        }
+    }
+
+    suspend fun removeAudioBookmark(createdAtMs: Long) {
+        context.mikaDataStore.edit { prefs ->
+            val current = prefs[Keys.AUDIO_BOOKMARKS_JSON]?.let { raw ->
+                runCatching { widgetJson.decodeFromString<List<AudioBookmark>>(raw) }.getOrNull()
+            } ?: emptyList()
+            val updated = current.filterNot { it.createdAtMs == createdAtMs }
+            prefs[Keys.AUDIO_BOOKMARKS_JSON] = widgetJson.encodeToString(updated)
+        }
+    }
+
+    val repeatModeFlow: Flow<RepeatMode> = context.mikaDataStore.data
+        .map { prefs ->
+            prefs[Keys.REPEAT_MODE]?.let { runCatching { RepeatMode.valueOf(it) }.getOrNull() }
+                ?: RepeatMode.OFF
+        }
+        .distinctUntilChanged()
+
     suspend fun getPlaybackSnapshot(): PersistedPlaybackSnapshot {
         val prefs = context.mikaDataStore.data.first()
         return PersistedPlaybackSnapshot(
@@ -595,6 +906,10 @@ class SettingsDataStore(private val context: Context) {
             repeatMode = prefs[Keys.REPEAT_MODE]?.let { runCatching { RepeatMode.valueOf(it) }.getOrNull() }
                 ?: RepeatMode.OFF
         )
+    }
+
+    suspend fun updateRepeatMode(mode: RepeatMode) {
+        context.mikaDataStore.edit { it[Keys.REPEAT_MODE] = mode.name }
     }
 
     suspend fun updateThemeMode(mode: ThemeMode) {
@@ -633,6 +948,64 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun updateUsePitchBlack(enabled: Boolean) {
         context.mikaDataStore.edit { it[Keys.USE_PITCH_BLACK] = enabled }
+    }
+
+    suspend fun updatePartyMode(
+        enabled: Boolean? = null,
+        edgeColorsSwitching: Boolean? = null
+    ) {
+        context.mikaDataStore.edit { prefs ->
+            enabled?.let { prefs[Keys.PARTY_MODE_ENABLED] = it }
+            edgeColorsSwitching?.let { prefs[Keys.PARTY_MODE_EDGE_COLORS_SWITCHING] = it }
+        }
+    }
+
+    suspend fun updatePartyModePulseEnabled(enabled: Boolean) {
+        context.mikaDataStore.edit { it[Keys.PARTY_MODE_PULSE_ENABLED] = enabled }
+    }
+
+    suspend fun updatePartyModeColorPreset(preset: PartyModeColorPreset) {
+        context.mikaDataStore.edit { it[Keys.PARTY_MODE_COLOR_PRESET] = preset.name }
+    }
+
+    suspend fun updatePartyModeThicknessDp(thicknessDp: Float) {
+        context.mikaDataStore.edit { it[Keys.PARTY_MODE_THICKNESS_DP] = thicknessDp.coerceIn(1.5f, 10f) }
+    }
+
+    suspend fun updatePartyModeRotationEnabled(enabled: Boolean) {
+        context.mikaDataStore.edit { it[Keys.PARTY_MODE_ROTATION_ENABLED] = enabled }
+    }
+
+    suspend fun updatePartyModeRotationSpeed(speed: Float) {
+        context.mikaDataStore.edit { it[Keys.PARTY_MODE_ROTATION_SPEED] = speed.coerceIn(0.25f, 3.0f) }
+    }
+
+    suspend fun updateFloatingMiniPlayerEnabled(enabled: Boolean) {
+        context.mikaDataStore.edit { it[Keys.FLOATING_MINI_PLAYER_ENABLED] = enabled }
+    }
+
+    suspend fun updateResumeUiEnabled(enabled: Boolean) {
+        context.mikaDataStore.edit { it[Keys.RESUME_UI_ENABLED] = enabled }
+    }
+
+    suspend fun updateLastPlayedAlbumId(albumId: Long) {
+        context.mikaDataStore.edit { it[Keys.LAST_PLAYED_ALBUM_ID] = albumId }
+    }
+
+    suspend fun updateLastPlayedArtistId(artistId: Long) {
+        context.mikaDataStore.edit { it[Keys.LAST_PLAYED_ARTIST_ID] = artistId }
+    }
+
+    suspend fun updateLastPlayedGenreName(genreName: String) {
+        context.mikaDataStore.edit { it[Keys.LAST_PLAYED_GENRE_NAME] = genreName }
+    }
+
+    suspend fun updateLastPlayedSongId(songId: Long) {
+        context.mikaDataStore.edit { it[Keys.LAST_PLAYED_SONG_ID] = songId }
+    }
+
+    suspend fun updateLastPlayedPlaylistKey(key: String) {
+        context.mikaDataStore.edit { it[Keys.LAST_PLAYED_PLAYLIST_KEY] = key }
     }
 
     suspend fun updateGradientStyle(style: GradientStyle) {
@@ -919,7 +1292,7 @@ class SettingsDataStore(private val context: Context) {
         context.mikaDataStore.edit { prefs ->
             prefs[Keys.SEEK_BAR_STYLE] = style.name
             prefs[Keys.SHOW_ACTUAL_WAVEFORM] = (style == SeekBarStyle.REAL_WAVEFORM)
-            prefs[Keys.SHOW_LIVE_WAVEFORM] = (style == SeekBarStyle.LIVE_FLOW_WAVEFORM)
+            prefs[Keys.SHOW_LIVE_WAVEFORM] = false
             val currentCfg = prefs[Keys.FULL_PLAYER_CONFIG_JSON]?.let { raw ->
                 runCatching { widgetJson.decodeFromString<FullPlayerConfig>(raw) }.getOrNull()
             } ?: FullPlayerConfig()
@@ -943,12 +1316,9 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun updateShowLiveWaveformSeekbar(enabled: Boolean) {
         context.mikaDataStore.edit { prefs ->
-            prefs[Keys.SHOW_LIVE_WAVEFORM] = enabled
-            if (enabled) {
-                prefs[Keys.SHOW_ACTUAL_WAVEFORM] = false
-                prefs[Keys.SEEK_BAR_STYLE] = SeekBarStyle.LIVE_FLOW_WAVEFORM.name
-            } else if (prefs[Keys.SEEK_BAR_STYLE] == SeekBarStyle.LIVE_FLOW_WAVEFORM.name) {
-                prefs[Keys.SEEK_BAR_STYLE] = SeekBarStyle.SLEEK_CAPSULE.name
+            prefs[Keys.SHOW_LIVE_WAVEFORM] = false
+            if (prefs[Keys.SEEK_BAR_STYLE] == "LIVE_FLOW_WAVEFORM") {
+                prefs[Keys.SEEK_BAR_STYLE] = SeekBarStyle.REAL_WAVEFORM.name
             }
         }
     }
@@ -964,9 +1334,10 @@ class SettingsDataStore(private val context: Context) {
         context.mikaDataStore.edit { prefs ->
             prefs[Keys.ENABLED_TABS] = ordered.joinToString(",") { it.name }
             val currentDefault = prefs[Keys.DEFAULT_TAB]
+                ?.takeIf { it != "PLAYLISTS" }
                 ?.let { runCatching { MainTab.valueOf(it) }.getOrNull() }
             if (currentDefault == null || currentDefault !in ordered) {
-                prefs[Keys.DEFAULT_TAB] = ordered.first().name
+                prefs[Keys.DEFAULT_TAB] = (MainTab.SONGS.takeIf { it in ordered } ?: ordered.first()).name
             }
         }
     }
@@ -987,6 +1358,12 @@ class SettingsDataStore(private val context: Context) {
     suspend fun updateExcludedFolders(folders: Set<String>) {
         context.mikaDataStore.edit {
             it[Keys.EXCLUDED_FOLDERS] = folders
+        }
+    }
+
+    suspend fun updatePinnedPlaylistKeys(keys: Set<String>) {
+        context.mikaDataStore.edit {
+            it[Keys.PINNED_PLAYLIST_KEYS] = keys
         }
     }
 
@@ -1024,6 +1401,14 @@ class SettingsDataStore(private val context: Context) {
     suspend fun updateVideoGridView(grid: Boolean) {
         context.mikaDataStore.edit {
             it[Keys.VIDEO_GRID_VIEW] = grid
+            it[Keys.VIDEO_VIEW_MODE] = if (grid) "GRID" else "LIST"
+        }
+    }
+
+    suspend fun updateVideoViewMode(mode: String) {
+        context.mikaDataStore.edit {
+            it[Keys.VIDEO_VIEW_MODE] = mode
+            it[Keys.VIDEO_GRID_VIEW] = mode == "GRID" || mode == "COMPACT_GRID"
         }
     }
 
@@ -1111,6 +1496,13 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    suspend fun updateVideoSort(field: VideoSortField, direction: SortDirection) {
+        context.mikaDataStore.edit {
+            it[Keys.VIDEO_SORT_FIELD] = field.name
+            it[Keys.VIDEO_SORT_DIRECTION] = direction.name
+        }
+    }
+
     suspend fun updateFoldersHierarchy(enableHierarchy: Boolean, skipSingleSubfolder: Boolean) {
         context.mikaDataStore.edit {
             it[Keys.ENABLE_FOLDERS_HIERARCHY] = enableHierarchy
@@ -1147,8 +1539,52 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    suspend fun updateExtensionBlacklistEnabled(enabled: Boolean) {
+        context.mikaDataStore.edit { prefs ->
+            prefs[Keys.EXTENSION_BLACKLIST_ENABLED] = enabled
+        }
+    }
+
     suspend fun updateGroupArtworkByAlbum(enabled: Boolean) {
         context.mikaDataStore.edit { it[Keys.GROUP_ARTWORK_BY_ALBUM] = enabled }
+    }
+
+    suspend fun updateEnableArtworkCache(enabled: Boolean) {
+        context.mikaDataStore.edit { it[Keys.ENABLE_ARTWORK_CACHE] = enabled }
+    }
+
+    suspend fun updateUniqueArtworkHash(enabled: Boolean) {
+        context.mikaDataStore.edit { it[Keys.UNIQUE_ARTWORK_HASH] = enabled }
+    }
+
+    suspend fun updateForceSquaredTrackThumbnail(enabled: Boolean) {
+        context.mikaDataStore.edit { it[Keys.FORCE_SQUARED_TRACK_THUMBNAIL] = enabled }
+    }
+
+    suspend fun updateTrackThumbnailSizeDp(sizeDp: Int) {
+        context.mikaDataStore.edit {
+            it[Keys.TRACK_THUMBNAIL_SIZE_DP] = if (sizeDp <= 0) 0 else sizeDp.coerceIn(36, 80)
+        }
+    }
+
+    suspend fun updateTrackTileHeightDp(heightDp: Int) {
+        context.mikaDataStore.edit {
+            it[Keys.TRACK_TILE_HEIGHT_DP] = if (heightDp <= 0) 0 else heightDp.coerceIn(48, 96)
+        }
+    }
+
+    suspend fun updateSubpageHeaderStyles(
+        album: SubpageHeaderStyle? = null,
+        artist: SubpageHeaderStyle? = null,
+        genre: SubpageHeaderStyle? = null,
+        playlist: SubpageHeaderStyle? = null
+    ) {
+        context.mikaDataStore.edit {
+            if (album != null) it[Keys.ALBUM_HEADER_STYLE] = album.name
+            if (artist != null) it[Keys.ARTIST_HEADER_STYLE] = artist.name
+            if (genre != null) it[Keys.GENRE_HEADER_STYLE] = genre.name
+            if (playlist != null) it[Keys.PLAYLIST_HEADER_STYLE] = playlist.name
+        }
     }
 
     suspend fun updateShowActualArtworkRatio(enabled: Boolean) {
@@ -1262,6 +1698,7 @@ class SettingsDataStore(private val context: Context) {
     suspend fun updateBottomNavMode(mode: BottomNavMode) {
         context.mikaDataStore.edit {
             it[Keys.BOTTOM_NAV_MODE] = mode.name
+            it[Keys.HIDE_TOP_LIBRARY_TABS] = (mode == BottomNavMode.DESTINATIONS)
         }
     }
 
@@ -1277,6 +1714,12 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    suspend fun updateNavBarPosition(position: NavBarPosition) {
+        context.mikaDataStore.edit {
+            it[Keys.NAV_BAR_POSITION] = position.name
+        }
+    }
+
     suspend fun updateBottomNavOrder(order: List<BottomNavDest>) {
         val clean = (order.distinct() + BottomNavDest.entries.filter { it !in order })
         context.mikaDataStore.edit {
@@ -1285,12 +1728,15 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun updateHiddenBottomNavItems(hidden: Set<BottomNavDest>) {
-        // Always keep at least one destination visible (HOME stays visible if all else hidden)
-        val safeHidden = if (hidden.size >= BottomNavDest.entries.size) {
-            hidden - BottomNavDest.HOME
-        } else hidden
-        context.mikaDataStore.edit {
-            it[Keys.HIDDEN_BOTTOM_NAV_ITEMS] = safeHidden.joinToString(",") { d -> d.name }
+        context.mikaDataStore.edit { prefs ->
+            val currentOrder = prefs[Keys.BOTTOM_NAV_ORDER]
+                ?.split(",")
+                ?.mapNotNull { name -> runCatching { BottomNavDest.valueOf(name) }.getOrNull() }
+                ?.distinct()
+                .orEmpty()
+                .let { list -> list + BottomNavDest.entries.filter { d -> d !in list } }
+            val safeHidden = dev.sagor.mika.model.normalizeHiddenBottomNavItems(currentOrder, hidden)
+            prefs[Keys.HIDDEN_BOTTOM_NAV_ITEMS] = safeHidden.joinToString(",") { d -> d.name }
         }
     }
 
@@ -1321,6 +1767,88 @@ class SettingsDataStore(private val context: Context) {
     suspend fun updateAutoKillIdleMinutes(minutes: Int) {
         context.mikaDataStore.edit {
             it[Keys.AUTO_KILL_IDLE_MINUTES] = clampAutoKillIdleMinutes(minutes)
+        }
+    }
+
+    suspend fun updateNotificationStyle(style: NotificationStyle) {
+        context.mikaDataStore.edit {
+            it[Keys.NOTIFICATION_STYLE] = style.name
+        }
+    }
+
+    suspend fun updateNotificationLockScreenControls(enabled: Boolean) {
+        context.mikaDataStore.edit {
+            it[Keys.NOTIFICATION_LOCK_SCREEN_CONTROLS] = enabled
+        }
+    }
+
+    suspend fun updateNotificationShowArtwork(show: Boolean) {
+        context.mikaDataStore.edit {
+            it[Keys.NOTIFICATION_SHOW_ARTWORK] = show
+        }
+    }
+
+    suspend fun updateNotificationButtons(
+        showPrevious: Boolean? = null,
+        showPlayPause: Boolean? = null,
+        showNext: Boolean? = null,
+        showFavorite: Boolean? = null,
+        showClose: Boolean? = null
+    ) {
+        context.mikaDataStore.edit { prefs ->
+            showPrevious?.let { prefs[Keys.NOTIFICATION_SHOW_PREVIOUS] = it }
+            showPlayPause?.let { prefs[Keys.NOTIFICATION_SHOW_PLAY_PAUSE] = it }
+            showNext?.let { prefs[Keys.NOTIFICATION_SHOW_NEXT] = it }
+            showFavorite?.let { prefs[Keys.NOTIFICATION_SHOW_FAVORITE] = it }
+            showClose?.let { prefs[Keys.NOTIFICATION_SHOW_CLOSE] = it }
+            if (showFavorite != null || showClose != null) {
+                val baseList = prefs[Keys.NOTIFICATION_CUSTOM_BUTTONS]?.let { raw ->
+                    if (raw.isBlank()) emptyList()
+                    else raw.split(",")
+                        .filter { it.isNotBlank() }
+                        .mapNotNull { runCatching { NotificationActionButton.valueOf(it) }.getOrNull() }
+                } ?: defaultNotificationCustomButtons
+                val mutable = baseList.toMutableList()
+                showFavorite?.let { enabled ->
+                    if (enabled && NotificationActionButton.FAVORITE !in mutable) {
+                        mutable.add(0, NotificationActionButton.FAVORITE)
+                    } else if (!enabled) {
+                        mutable.remove(NotificationActionButton.FAVORITE)
+                    }
+                }
+                showClose?.let { enabled ->
+                    if (enabled && NotificationActionButton.STOP !in mutable) {
+                        mutable.add(NotificationActionButton.STOP)
+                    } else if (!enabled) {
+                        mutable.remove(NotificationActionButton.STOP)
+                    }
+                }
+                prefs[Keys.NOTIFICATION_CUSTOM_BUTTONS] = mutable.distinct().joinToString(",") { it.name }
+            }
+        }
+    }
+
+    suspend fun updateNotificationCustomButtons(buttons: List<NotificationActionButton>) {
+        val clean = buttons.distinct()
+        context.mikaDataStore.edit { prefs ->
+            prefs[Keys.NOTIFICATION_CUSTOM_BUTTONS] = clean.joinToString(",") { it.name }
+            prefs[Keys.NOTIFICATION_SHOW_FAVORITE] = NotificationActionButton.FAVORITE in clean
+            prefs[Keys.NOTIFICATION_SHOW_CLOSE] = NotificationActionButton.STOP in clean
+        }
+    }
+
+    suspend fun updateLibraryFabAction(action: LibraryFabAction) {
+        context.mikaDataStore.edit { prefs ->
+            prefs[Keys.LIBRARY_FAB_ACTION] = action.name
+        }
+    }
+
+    suspend fun updateEnabledPipModes(modes: Set<PipContentMode>) {
+        context.mikaDataStore.edit { prefs ->
+            prefs[Keys.ENABLED_PIP_MODES] = modes.map { it.name }.toSet()
+            if (PipContentMode.VIDEO in modes) {
+                prefs[Keys.ENABLE_PIP_ON_MINIMIZE] = true
+            }
         }
     }
 
@@ -1361,9 +1889,74 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    suspend fun updateLyricsConfig(config: LyricsCustomizationConfig) {
+        context.mikaDataStore.edit {
+            it[Keys.LYRICS_CONFIG_JSON] = widgetJson.encodeToString(config.sanitized())
+        }
+    }
+
+    suspend fun updateAppBackgroundWallpaper(wallpaper: AppBackgroundWallpaper) {
+        context.mikaDataStore.edit {
+            it[Keys.APP_BG_WALLPAPER] = wallpaper.name
+        }
+    }
+
+    suspend fun updateAppBackgroundApplyTarget(target: BackgroundApplyTarget) {
+        context.mikaDataStore.edit {
+            it[Keys.APP_BG_APPLY_TARGET] = target.name
+        }
+    }
+
+    suspend fun updateAppBackgroundBlurEnabled(enabled: Boolean) {
+        context.mikaDataStore.edit {
+            it[Keys.APP_BG_BLUR_ENABLED] = enabled
+        }
+    }
+
+    suspend fun updateAppBackgroundBlurIntensity(intensity: Float) {
+        context.mikaDataStore.edit {
+            it[Keys.APP_BG_BLUR_INTENSITY] = intensity.coerceIn(0f, 1f)
+        }
+    }
+
+    suspend fun updateAppBackgroundAnimated(animated: Boolean) {
+        context.mikaDataStore.edit {
+            it[Keys.APP_BG_ANIMATED] = animated
+        }
+    }
+
+    suspend fun updateAppBackgroundAnimationSpeed(speed: Float) {
+        context.mikaDataStore.edit {
+            it[Keys.APP_BG_ANIMATION_SPEED] = speed.coerceIn(0.3f, 2.5f)
+        }
+    }
+
+    suspend fun updateUserProfile(name: String, bio: String, avatarUri: String) {
+        context.mikaDataStore.edit {
+            it[Keys.USER_PROFILE_NAME] = name.trim().ifBlank { "Music Lover" }
+            it[Keys.USER_PROFILE_BIO] = bio.trim()
+            it[Keys.USER_PROFILE_AVATAR_URI] = avatarUri.trim()
+        }
+    }
+
     suspend fun updateSoundControl(soundControl: SoundControlSettings) {
         context.mikaDataStore.edit {
             it[Keys.SOUND_CONTROL_JSON] = widgetJson.encodeToString(soundControl)
+        }
+    }
+
+    suspend fun updateAutoPurgeTrash30Days(enabled: Boolean) {
+        context.mikaDataStore.edit {
+            it[Keys.AUTO_PURGE_TRASH_30_DAYS] = enabled
+        }
+    }
+
+    suspend fun hasNormalizedDuplicatePlaylists(): Boolean =
+        context.mikaDataStore.data.first()[Keys.HAS_NORMALIZED_DUPLICATE_PLAYLISTS] == true
+
+    suspend fun markDuplicatePlaylistsNormalized() {
+        context.mikaDataStore.edit {
+            it[Keys.HAS_NORMALIZED_DUPLICATE_PLAYLISTS] = true
         }
     }
 
@@ -1371,13 +1964,78 @@ class SettingsDataStore(private val context: Context) {
         context.mikaDataStore.edit { it.clear() }
     }
 
+    suspend fun resetAppearanceSettings() {
+        context.mikaDataStore.edit { prefs ->
+            prefs.remove(Keys.THEME_MODE)
+            prefs.remove(Keys.ACCENT_COLOR_ID)
+            prefs.remove(Keys.CUSTOM_ACCENT_ARGB)
+            prefs.remove(Keys.CUSTOM_DARK_ACCENT_ARGB)
+            prefs.remove(Keys.AUTO_COLORING)
+            prefs.remove(Keys.APPLY_COLOR_ON_APP)
+            prefs.remove(Keys.APPLY_COLOR_ON_PLAYER)
+            prefs.remove(Keys.PICK_COLORS_WALLPAPER)
+            prefs.remove(Keys.FORCE_MINI_TRACK_COLORS)
+            prefs.remove(Keys.USE_PITCH_BLACK)
+            prefs.remove(Keys.GRADIENT_STYLE)
+            prefs.remove(Keys.GRADIENT_MINI_PLAYER)
+            prefs.remove(Keys.GRADIENT_FULL_PLAYER)
+            prefs.remove(Keys.GRADIENT_SURFACES)
+            prefs.remove(Keys.FONT_SCALE)
+            prefs.remove(Keys.GENERAL_FONT)
+            prefs.remove(Keys.HEADING_FONT)
+            prefs.remove(Keys.APP_ICON_SCALE)
+            prefs.remove(Keys.APP_ICON_PRESET)
+            prefs.remove(Keys.CORNER_RADIUS_DP)
+            prefs.remove(Keys.SEEK_BAR_STYLE)
+            prefs.remove(Keys.SHOW_ACTUAL_WAVEFORM)
+            prefs.remove(Keys.SHOW_LIVE_WAVEFORM)
+            prefs.remove(Keys.PLAYBACK_ICON_STYLE)
+            prefs.remove(Keys.LIBRARY_TAB_STYLE)
+            prefs.remove(Keys.PLAYING_TRACK_HIGHLIGHT_STYLE)
+            prefs.remove(Keys.SONG_TILE_STYLE)
+            prefs.remove(Keys.SHOW_ACTUAL_ARTWORK_RATIO)
+            prefs.remove(Keys.SHOW_ACTUAL_ARTWORK_LISTS)
+            prefs.remove(Keys.SHOW_LIKE_BUTTON_IN_LIST)
+            prefs.remove(Keys.ENABLE_BLUR_EFFECT)
+            prefs.remove(Keys.ENABLE_GLOW_EFFECT)
+            prefs.remove(Keys.ENABLE_PARALLAX_EFFECT)
+            prefs.remove(Keys.BACKGROUND_EFFECT)
+            prefs.remove(Keys.PLAYER_BG_MODE)
+            prefs.remove(Keys.PLAYER_BG_CUSTOM_URI)
+            prefs.remove(Keys.PLAYER_BG_VIGNETTE)
+            prefs.remove(Keys.PLAYER_BG_ANIMATED)
+            prefs.remove(Keys.PLAYER_BG_COLOR_EXPANDED)
+            prefs.remove(Keys.PLAYER_BG_BLUR_DP)
+            prefs.remove(Keys.PLAYER_BG_DIM_ALPHA)
+            prefs.remove(Keys.PLAYER_BG_INTENSITY)
+            prefs.remove(Keys.SHOW_HOME_GREETING)
+            prefs.remove(Keys.HOME_SECTION_ORDER)
+            prefs.remove(Keys.HIDDEN_HOME_SECTIONS)
+            prefs.remove(Keys.STATS_SECTION_ORDER)
+            prefs.remove(Keys.HIDDEN_STATS_SECTIONS)
+            prefs.remove(Keys.SHOW_STATISTICS_FEATURE)
+            prefs.remove(Keys.HIDE_STATUS_BAR)
+            prefs.remove(Keys.WIDGET_CONFIG_JSON)
+            prefs.remove(Keys.MINI_PLAYER_CONFIG_JSON)
+            prefs.remove(Keys.FULL_PLAYER_CONFIG_JSON)
+            prefs.remove(Keys.LYRICS_CONFIG_JSON)
+            prefs.remove(Keys.APP_BG_WALLPAPER)
+            prefs.remove(Keys.APP_BG_APPLY_TARGET)
+            prefs.remove(Keys.APP_BG_BLUR_ENABLED)
+            prefs.remove(Keys.APP_BG_BLUR_INTENSITY)
+            prefs.remove(Keys.APP_BG_ANIMATED)
+            prefs.remove(Keys.APP_BG_ANIMATION_SPEED)
+            prefs.remove(Keys.PARTY_MODE_ENABLED)
+            prefs.remove(Keys.PARTY_MODE_EDGE_COLORS_SWITCHING)
+            prefs.remove(Keys.RESUME_UI_ENABLED)
+        }
+    }
+
     suspend fun restoreSettings(restored: AppSettings) {
         val orderedTabs = restored.enabledTabs.distinct().ifEmpty { defaultLibraryTabs }
         val defaultTab = if (restored.defaultTab in orderedTabs) restored.defaultTab else orderedTabs.first()
         val navOrder = (restored.bottomNavOrder.distinct() + BottomNavDest.entries.filter { it !in restored.bottomNavOrder })
-        val safeHiddenNav = if (restored.hiddenBottomNavItems.size >= BottomNavDest.entries.size) {
-            restored.hiddenBottomNavItems - BottomNavDest.HOME
-        } else restored.hiddenBottomNavItems
+        val safeHiddenNav = dev.sagor.mika.model.normalizeHiddenBottomNavItems(navOrder, restored.hiddenBottomNavItems)
         val safeHiddenStats = if (restored.hiddenStatsSections.size >= StatsSectionId.entries.size) {
             restored.hiddenStatsSections - StatsSectionId.OVERVIEW
         } else restored.hiddenStatsSections
@@ -1419,15 +2077,26 @@ class SettingsDataStore(private val context: Context) {
             it[Keys.ON_NOTIFICATION_TAP] = restored.onNotificationTap.name
             it[Keys.DISMISSIBLE_MINIPLAYER] = restored.dismissibleMiniplayer
             it[Keys.AUTO_KILL_IDLE_MINUTES] = clampAutoKillIdleMinutes(restored.autoKillIdleMinutes)
+            it[Keys.NOTIFICATION_STYLE] = restored.notificationStyle.name
+            it[Keys.NOTIFICATION_LOCK_SCREEN_CONTROLS] = restored.showNotificationControlsOnLockScreen
+            it[Keys.NOTIFICATION_SHOW_ARTWORK] = restored.showNotificationArtwork
+            it[Keys.NOTIFICATION_SHOW_PREVIOUS] = restored.notificationShowPrevious
+            it[Keys.NOTIFICATION_SHOW_PLAY_PAUSE] = restored.notificationShowPlayPause
+            it[Keys.NOTIFICATION_SHOW_NEXT] = restored.notificationShowNext
+            it[Keys.NOTIFICATION_SHOW_FAVORITE] = restored.notificationShowFavorite
+            it[Keys.NOTIFICATION_SHOW_CLOSE] = restored.notificationShowClose
+            it[Keys.NOTIFICATION_CUSTOM_BUTTONS] = restored.notificationCustomButtons
+                .distinct()
+                .joinToString(",") { btn -> btn.name }
             it[Keys.PLAYBACK_SPEED] = restored.playbackSpeed.finiteOr(1.0f).coerceIn(0.25f, 2.5f)
             it[Keys.PLAYBACK_PITCH] = restored.playbackPitch.finiteOr(1.0f).coerceIn(0.5f, 2.0f)
             it[Keys.SKIP_INTERVAL_SEC] = restored.skipIntervalSec.coerceIn(3, 60)
             it[Keys.REMEMBER_LAST_POSITION] = restored.rememberLastPosition
             it[Keys.SHOW_LYRICS_BADGES] = restored.showLyricsBadges
-            it[Keys.FONT_SCALE] = restored.fontScale.finiteOr(0.95f).coerceIn(0.85f, 1.30f)
+            it[Keys.FONT_SCALE] = restored.fontScale.finiteOr(0.90f).coerceIn(0.85f, 1.30f)
             it[Keys.GENERAL_FONT] = restored.generalFont.name
             it[Keys.HEADING_FONT] = restored.headingFont.name
-            it[Keys.APP_ICON_SCALE] = restored.appIconScale.finiteOr(0.95f).coerceIn(0.80f, 1.30f)
+            it[Keys.APP_ICON_SCALE] = restored.appIconScale.finiteOr(0.90f).coerceIn(0.80f, 1.30f)
             it[Keys.CORNER_RADIUS_DP] = restored.cornerRadiusDp.coerceIn(4, 28)
             it[Keys.SEEK_BAR_STYLE] = restored.seekBarStyle.name
             it[Keys.SHOW_ACTUAL_WAVEFORM] = restored.showActualWaveformSeekbar
@@ -1446,7 +2115,17 @@ class SettingsDataStore(private val context: Context) {
             it[Keys.OBEY_NO_MEDIA] = restored.obeyNoMedia
             it[Keys.AUTO_SCAN_STARTUP] = restored.autoScanOnStartup
             it[Keys.EXTENSION_BLACKLIST] = restored.extensionBlacklist
+            it[Keys.EXTENSION_BLACKLIST_ENABLED] = restored.extensionBlacklistEnabled
             it[Keys.GROUP_ARTWORK_BY_ALBUM] = restored.groupArtworkByAlbum
+            it[Keys.ENABLE_ARTWORK_CACHE] = restored.enableArtworkCache
+            it[Keys.UNIQUE_ARTWORK_HASH] = restored.uniqueArtworkHash
+            it[Keys.FORCE_SQUARED_TRACK_THUMBNAIL] = restored.forceSquaredTrackThumbnail
+            it[Keys.TRACK_THUMBNAIL_SIZE_DP] = if (restored.trackThumbnailSizeDp <= 0) 0 else restored.trackThumbnailSizeDp.coerceIn(36, 80)
+            it[Keys.TRACK_TILE_HEIGHT_DP] = if (restored.trackTileHeightDp <= 0) 0 else restored.trackTileHeightDp.coerceIn(48, 96)
+            it[Keys.ALBUM_HEADER_STYLE] = restored.albumHeaderStyle.name
+            it[Keys.ARTIST_HEADER_STYLE] = restored.artistHeaderStyle.name
+            it[Keys.GENRE_HEADER_STYLE] = restored.genreHeaderStyle.name
+            it[Keys.PLAYLIST_HEADER_STYLE] = restored.playlistHeaderStyle.name
             it[Keys.SHOW_ACTUAL_ARTWORK_RATIO] = restored.showActualArtworkRatio
             it[Keys.SHOW_ACTUAL_ARTWORK_LISTS] = restored.showActualArtworkInLists
             it[Keys.SHOW_LIKE_BUTTON_IN_LIST] = restored.showLikeButtonInList
@@ -1466,6 +2145,9 @@ class SettingsDataStore(private val context: Context) {
             it[Keys.AUTO_SCAN_VIDEO] = restored.autoScanVideo
             it[Keys.INCLUDE_VIDEOS_IN_LIBRARY] = restored.includeVideosInLibrary
             it[Keys.VIDEO_GRID_VIEW] = restored.videoGridView
+            it[Keys.VIDEO_VIEW_MODE] = restored.videoViewMode
+            it[Keys.VIDEO_SORT_FIELD] = restored.videoSortField.name
+            it[Keys.VIDEO_SORT_DIRECTION] = restored.videoSortDirection.name
             it[Keys.REMEMBER_VIDEO_POSITION] = restored.rememberVideoPosition
             it[Keys.AUTO_ROTATE_VIDEO] = restored.autoRotateVideo
             it[Keys.DEFAULT_VIDEO_SPEED] = restored.defaultVideoSpeed.finiteOr(1.0f).coerceIn(0.25f, 2.5f)
@@ -1519,16 +2201,39 @@ class SettingsDataStore(private val context: Context) {
             it[Keys.BOTTOM_NAV_MODE] = restored.bottomNavMode.name
             it[Keys.HIDE_TOP_LIBRARY_TABS] = restored.hideTopLibraryTabs
             it[Keys.BOTTOM_NAV_STYLE] = restored.bottomNavStyle.name
+            it[Keys.NAV_BAR_POSITION] = restored.navBarPosition.name
             it[Keys.BOTTOM_NAV_ORDER] = navOrder.joinToString(",") { d -> d.name }
             it[Keys.HIDDEN_BOTTOM_NAV_ITEMS] = safeHiddenNav.joinToString(",") { d -> d.name }
+            it[Keys.LIBRARY_FAB_ACTION] = restored.libraryFabAction.name
+            it[Keys.ENABLED_PIP_MODES] = restored.enabledPipModes.map { mode -> mode.name }.toSet()
             it[Keys.ALLOW_SIMULTANEOUS_PLAYBACK] = restored.allowSimultaneousPlayback
             it[Keys.AUTO_BACKUP_INTERVAL_DAYS] = restored.autoBackupIntervalDays.coerceIn(0, 90)
-            it[Keys.BACKUP_LOCATION_LABEL] = restored.backupLocationLabel.ifBlank { "Internal Storage/Mika/Backups" }
+            it[Keys.BACKUP_LOCATION_LABEL] = restored.backupLocationLabel.ifBlank { "Internal Storage/Mika Player/Backups" }
             it[Keys.APP_ICON_PRESET] = restored.appIconPreset.name
             it[Keys.WIDGET_CONFIG_JSON] = widgetJson.encodeToString(restored.widgetConfig.sanitized())
             it[Keys.MINI_PLAYER_CONFIG_JSON] = widgetJson.encodeToString(restored.miniPlayerConfig.sanitized())
             it[Keys.FULL_PLAYER_CONFIG_JSON] = widgetJson.encodeToString(restored.fullPlayerConfig.sanitized())
+            it[Keys.LYRICS_CONFIG_JSON] = widgetJson.encodeToString(restored.lyricsConfig.sanitized())
+            it[Keys.APP_BG_WALLPAPER] = restored.appBackgroundWallpaper.name
+            it[Keys.APP_BG_APPLY_TARGET] = restored.appBackgroundApplyTarget.name
+            it[Keys.APP_BG_BLUR_ENABLED] = restored.appBackgroundBlurEnabled
+            it[Keys.APP_BG_BLUR_INTENSITY] = restored.appBackgroundBlurIntensity.coerceIn(0f, 1f)
+            it[Keys.APP_BG_ANIMATED] = restored.appBackgroundAnimated
+            it[Keys.APP_BG_ANIMATION_SPEED] = restored.appBackgroundAnimationSpeed.coerceIn(0.3f, 2.5f)
+            it[Keys.USER_PROFILE_NAME] = restored.userProfileName.ifBlank { "Music Lover" }
+            it[Keys.USER_PROFILE_BIO] = restored.userProfileBio
+            it[Keys.USER_PROFILE_AVATAR_URI] = restored.userProfileAvatarUri
             it[Keys.SOUND_CONTROL_JSON] = widgetJson.encodeToString(restored.soundControl.sanitized())
+            it[Keys.AUTO_PURGE_TRASH_30_DAYS] = restored.autoPurgeTrash30Days
+            it[Keys.PARTY_MODE_ENABLED] = restored.partyModeEnabled
+            it[Keys.PARTY_MODE_EDGE_COLORS_SWITCHING] = restored.partyModeEdgeColorsSwitching
+            it[Keys.PARTY_MODE_PULSE_ENABLED] = restored.partyModePulseEnabled
+            it[Keys.PARTY_MODE_COLOR_PRESET] = restored.partyModeColorPreset.name
+            it[Keys.PARTY_MODE_THICKNESS_DP] = restored.partyModeThicknessDp.coerceIn(1.5f, 10f)
+            it[Keys.PARTY_MODE_ROTATION_ENABLED] = restored.partyModeRotationEnabled
+            it[Keys.PARTY_MODE_ROTATION_SPEED] = restored.partyModeRotationSpeed.coerceIn(0.25f, 3.0f)
+            it[Keys.FLOATING_MINI_PLAYER_ENABLED] = restored.floatingMiniPlayerEnabled
+            it[Keys.RESUME_UI_ENABLED] = restored.resumeUiEnabled
         }
     }
 

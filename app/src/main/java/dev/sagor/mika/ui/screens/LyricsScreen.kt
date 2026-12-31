@@ -1,6 +1,9 @@
 package dev.sagor.mika.ui.screens
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -54,9 +57,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -71,13 +76,19 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.sagor.mika.media.LyricsParser
+import dev.sagor.mika.model.LyricsAnimationEffect
+import dev.sagor.mika.model.LyricsBaseStyle
 import dev.sagor.mika.model.LyricsData
+import dev.sagor.mika.model.LyricsViewStyleConfig
 import dev.sagor.mika.model.PlaybackProgressState
 import dev.sagor.mika.model.PlaybackUiState
+import dev.sagor.mika.ui.components.KaraokeLyricsText
+import dev.sagor.mika.ui.components.LyricsInterludeDots
 import dev.sagor.mika.ui.components.MikaIconTooltip
 import dev.sagor.mika.ui.components.MikaSleekSlider
 import dev.sagor.mika.ui.components.MikaTooltipIconButton
 import dev.sagor.mika.ui.components.TrackArtwork
+import dev.sagor.mika.ui.components.lyricsSoftEdge
 import dev.sagor.mika.ui.icons.MikaIcons
 import dev.sagor.mika.ui.theme.LocalMikaColors
 import dev.sagor.mika.util.Formatters
@@ -98,7 +109,8 @@ fun LyricsScreen(
     onImportLyrics: () -> Unit,
     onSaveCustomLyrics: (String) -> Unit,
     onClearCustomLyrics: () -> Unit,
-    onOpenPlayer: () -> Unit
+    onOpenPlayer: () -> Unit,
+    lyricsViewConfig: LyricsViewStyleConfig = LyricsViewStyleConfig()
 ) {
     val song = playbackState.currentSong
     val progress by progressFlow.collectAsStateWithLifecycle()
@@ -110,6 +122,7 @@ fun LyricsScreen(
     var fontSizeSp by remember { mutableFloatStateOf(20f) }
     var centeredAlign by remember { mutableStateOf(true) }
     var autoScrollEnabled by remember { mutableStateOf(true) }
+    var karaokeEnabled by remember { mutableStateOf(true) }
     var showEditorDialog by remember { mutableStateOf(false) }
     var showRevertConfirm by remember { mutableStateOf(false) }
     var copiedNotice by remember { mutableStateOf<String?>(null) }
@@ -122,300 +135,38 @@ fun LyricsScreen(
         }
     }
 
-    LaunchedEffect(currentLineIndex, autoScrollEnabled) {
+    val useSeekGlide = lyricsViewConfig.isEffectActive(LyricsAnimationEffect.SEEK_GLIDE)
+    LaunchedEffect(currentLineIndex, autoScrollEnabled, useSeekGlide) {
         if (autoScrollEnabled && currentLineIndex >= 0) {
-            listState.animateScrollToItem((currentLineIndex - 2).coerceAtLeast(0))
+            val targetIdx = (currentLineIndex - 2).coerceAtLeast(0)
+            if (useSeekGlide) {
+                listState.animateScrollToItem(targetIdx)
+            } else {
+                listState.scrollToItem(targetIdx)
+            }
         }
     }
 
     if (showEditorDialog && song != null) {
-        var draftText by remember(lyrics, song.id) {
-            mutableStateOf(
-                lyrics?.lines?.joinToString("\n") { line ->
-                    if (lyrics.isSynced && line.timestampMs > 0L) {
-                        "${LyricsParser.formatLrcTimestamp(line.timestampMs)}${line.text}"
-                    } else {
-                        line.text
-                    }
-                }.orEmpty()
-            )
-        }
-        var editorTab by remember { mutableIntStateOf(0) } // 0 = Raw / LRC, 1 = Live Sync
-        var syncPointer by remember { mutableIntStateOf(0) }
-        val draftLines = remember(draftText) {
-            draftText.replace("\r\n", "\n").replace('\r', '\n').lines()
-        }
-        val tagStripRegex = remember { Regex("""^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""") }
-
-        Dialog(
-            onDismissRequest = { showEditorDialog = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 8.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .widthIn(max = 560.dp)
-                    .fillMaxHeight(0.84f)
-                    .testTag("lyrics_studio_dialog")
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Lyrics Studio",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = song.title,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        MikaTooltipIconButton(description = "Close editor", onClick = { showEditorDialog = false }, modifier = Modifier.size(40.dp)) {
-                            Icon(MikaIcons.Close, contentDescription = "Close editor", modifier = Modifier.size(20.dp))
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = editorTab == 0,
-                            onClick = { editorTab = 0 },
-                            label = { Text("Raw / LRC", fontWeight = FontWeight.Bold) },
-                            modifier = Modifier.testTag("lyrics_studio_tab_raw")
-                        )
-                        FilterChip(
-                            selected = editorTab == 1,
-                            onClick = { editorTab = 1 },
-                            label = { Text("Live Sync", fontWeight = FontWeight.Bold) },
-                            modifier = Modifier.testTag("lyrics_studio_tab_sync")
-                        )
-                    }
-
-                    if (editorTab == 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = { draftText = LyricsParser.shiftLrcTimestamps(draftText, -500L) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("-0.5s", fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedButton(
-                                onClick = { draftText = LyricsParser.shiftLrcTimestamps(draftText, 500L) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("+0.5s", fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedButton(
-                                onClick = { draftText = LyricsParser.stripLrcTimestamps(draftText) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Strip", fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = draftText,
-                            onValueChange = { draftText = it },
-                            placeholder = { Text("[00:12.40]Write or paste lyrics here...") },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .testTag("lyrics_editor_input")
-                        )
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = accent.copy(alpha = 0.16f)
-                                    ) {
-                                        Text(
-                                            text = Formatters.formatDuration(progress.positionMs),
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = accent,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = "Tap Stamp as lines play",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
-                                }
-                                Surface(
-                                    onClick = onTogglePlayPause,
-                                    shape = CircleShape,
-                                    color = accent,
-                                    modifier = Modifier.size(38.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = if (playbackState.isPlaying) MikaIcons.PauseBold else MikaIcons.PlayBold,
-                                            contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (draftLines.all { it.isBlank() }) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Add lyric lines in Raw / LRC first, then sync timestamps here.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                itemsIndexed(draftLines) { idx, rawLine ->
-                                    val match = tagStripRegex.find(rawLine)
-                                    val cleanText = if (match != null) rawLine.removeRange(match.range).trimStart() else rawLine
-                                    val stampedTag = match?.value
-                                    val isCurrentTarget = idx == syncPointer.coerceIn(0, draftLines.lastIndex)
-
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isCurrentTarget) {
-                                            accent.copy(alpha = 0.14f)
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                syncPointer = idx
-                                                if (match != null) {
-                                                    val min = match.groupValues[1].toLongOrNull() ?: 0L
-                                                    val sec = match.groupValues[2].toLongOrNull() ?: 0L
-                                                    val frac = match.groupValues[3]
-                                                    val ms = when (frac.length) {
-                                                        1 -> (frac.toLongOrNull() ?: 0L) * 100L
-                                                        2 -> (frac.toLongOrNull() ?: 0L) * 10L
-                                                        3 -> frac.toLongOrNull() ?: 0L
-                                                        else -> 0L
-                                                    }
-                                                    onSeekTo(min * 60_000L + sec * 1000L + ms)
-                                                }
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = stampedTag ?: "[--:--.--]",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = if (stampedTag != null) accent else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                text = cleanText.ifBlank { "(blank line)" },
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = if (cleanText.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            FilledTonalButton(
-                                                onClick = {
-                                                    draftText = LyricsParser.stampLineTimestamp(draftText, idx, progress.positionMs)
-                                                    val nextNonBlank = ((idx + 1)..draftLines.lastIndex).firstOrNull {
-                                                        draftLines[it].isNotBlank()
-                                                    } ?: (idx + 1).coerceAtMost(draftLines.lastIndex)
-                                                    syncPointer = nextNonBlank
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                modifier = Modifier.testTag("lyrics_stamp_line_$idx")
-                                            ) {
-                                                Text("Stamp", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(onClick = { showEditorDialog = false }) {
-                            Text("Cancel", fontWeight = FontWeight.Bold)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                showEditorDialog = false
-                                onSaveCustomLyrics(draftText)
-                            },
-                            modifier = Modifier.testTag("lyrics_editor_save")
-                        ) {
-                            Text("Save", fontWeight = FontWeight.Bold)
-                        }
-                    }
+        val initialText = remember(lyrics, song.id) {
+            lyrics?.lines?.joinToString("\n") { line ->
+                if (lyrics.isSynced && line.timestampMs > 0L) {
+                    "${LyricsParser.formatLrcTimestamp(line.timestampMs)}${line.text}"
+                } else {
+                    line.text
                 }
-            }
+            }.orEmpty()
         }
+        dev.sagor.mika.ui.components.LyricsEditorDialog(
+            song = song,
+            initialText = initialText,
+            currentPositionMs = progress.positionMs,
+            isPlaying = playbackState.isPlaying,
+            onTogglePlayPause = onTogglePlayPause,
+            onSeekTo = onSeekTo,
+            onSave = onSaveCustomLyrics,
+            onDismiss = { showEditorDialog = false }
+        )
     }
 
     if (showRevertConfirm) {
@@ -517,12 +268,15 @@ fun LyricsScreen(
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             if (lyrics != null && lyrics.sourceLabel.isNotBlank()) {
+                                val hasEnhancedWords = remember(lyrics) {
+                                    lyrics.lines.any { it.words.isNotEmpty() }
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
                                     color = accent.copy(alpha = 0.16f)
                                 ) {
                                     Text(
-                                        text = lyrics.sourceLabel,
+                                        text = if (hasEnhancedWords) "${lyrics.sourceLabel} · Word Sync" else lyrics.sourceLabel,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = accent,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -534,7 +288,7 @@ fun LyricsScreen(
                         MikaTooltipIconButton(
                             description = "Open player",
                             onClick = onOpenPlayer,
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(MikaIcons.Disc, contentDescription = "Open player", modifier = Modifier.size(22.dp))
                         }
@@ -598,6 +352,14 @@ fun LyricsScreen(
                     }
 
                     if (lyrics?.isSynced == true) {
+                        item {
+                            FilterChip(
+                                selected = karaokeEnabled,
+                                onClick = { karaokeEnabled = !karaokeEnabled },
+                                label = { Text("Karaoke", fontWeight = FontWeight.Bold) },
+                                modifier = Modifier.testTag("lyrics_karaoke_toggle")
+                            )
+                        }
                         item {
                             FilterChip(
                                 selected = autoScrollEnabled,
@@ -738,6 +500,21 @@ fun LyricsScreen(
                     }
 
                     else -> {
+                        val intensity = lyricsViewConfig.intensityFactor()
+                        val useLineReveal = lyricsViewConfig.isEffectActive(LyricsAnimationEffect.LINE_REVEAL)
+                        val useAccentTint = lyricsViewConfig.isEffectActive(LyricsAnimationEffect.ACCENT_TINT)
+                        val useGlow = lyricsViewConfig.isEffectActive(LyricsAnimationEffect.GLOW)
+                        val useWordBump = lyricsViewConfig.isEffectActive(LyricsAnimationEffect.WORD_BUMP)
+                        val useShimmer = lyricsViewConfig.isEffectActive(LyricsAnimationEffect.SHIMMER)
+                        val useSoftEdge = lyricsViewConfig.isEffectActive(LyricsAnimationEffect.SOFT_EDGE)
+                        val useFullLineSweep = lyricsViewConfig.isEffectActive(LyricsAnimationEffect.FULL_LINE_SWEEP)
+                        val useFocalScale = lyricsViewConfig.isEffectActive(LyricsAnimationEffect.FOCAL_SCALE)
+                        val useDepthBlur = lyricsViewConfig.isEffectActive(LyricsAnimationEffect.DEPTH_BLUR)
+                        val useSpringPop = lyricsViewConfig.isEffectActive(LyricsAnimationEffect.SPRING_POP)
+                        val useInterludeDots = lyricsViewConfig.isEffectActive(LyricsAnimationEffect.INTERLUDE_DOTS)
+                        val isStatic = lyricsViewConfig.baseStyle == LyricsBaseStyle.OFF
+                        val activeTextColor = if (useAccentTint) accent else MaterialTheme.colorScheme.onBackground
+
                         LazyColumn(
                             state = listState,
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp),
@@ -746,21 +523,53 @@ fun LyricsScreen(
                         ) {
                             itemsIndexed(lyrics.lines, key = { idx, line -> "${idx}_${line.timestampMs}" }) { index, line ->
                                 val isActive = lyrics.isSynced && index == currentLineIndex
+                                val distance = if (lyrics.isSynced && currentLineIndex >= 0) {
+                                    kotlin.math.abs(index - currentLineIndex)
+                                } else 0
                                 val targetColor by animateColorAsState(
                                     targetValue = when {
-                                        isActive -> MaterialTheme.colorScheme.onBackground
-                                        lyrics.isSynced -> MaterialTheme.colorScheme.onBackground.copy(alpha = 0.45f)
+                                        isActive -> activeTextColor
+                                        lyrics.isSynced -> MaterialTheme.colorScheme.onBackground.copy(
+                                            alpha = (0.52f - distance.coerceAtMost(4) * 0.06f).coerceAtLeast(0.24f)
+                                        )
                                         else -> MaterialTheme.colorScheme.onBackground.copy(alpha = 0.90f)
                                     },
-                                    animationSpec = tween(220),
+                                    animationSpec = tween(if (isStatic) 0 else if (useLineReveal) 240 else 100),
                                     label = "lyrics_line_color"
                                 )
+                                val targetScale = when {
+                                    !lyrics.isSynced || !useFocalScale -> 1f
+                                    isActive -> 1f + 0.055f * intensity
+                                    else -> (1f - (distance.coerceAtMost(3) * 0.025f)).coerceAtLeast(0.90f)
+                                }
+                                val animatedScale by animateFloatAsState(
+                                    targetValue = targetScale,
+                                    animationSpec = if (useSpringPop && !isStatic) {
+                                        spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow)
+                                    } else {
+                                        tween(if (isStatic) 0 else 180)
+                                    },
+                                    label = "lyrics_line_scale"
+                                )
+                                val blurDp = if (useDepthBlur && lyrics.isSynced && !isActive && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                    ((distance.coerceAtMost(4) * 0.9f) * intensity).dp
+                                } else 0.dp
+                                val isInstrumentalGap = isActive && line.text.trim().isEmpty()
+
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .graphicsLayer {
+                                            scaleX = animatedScale
+                                            scaleY = animatedScale
+                                            alpha = if (useLineReveal && !isActive && lyrics.isSynced) {
+                                                (0.92f - distance.coerceAtMost(4) * 0.08f).coerceAtLeast(0.45f)
+                                            } else 1f
+                                        }
+                                        .then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(
-                                            if (isActive) accent.copy(alpha = 0.14f) else Color.Transparent
+                                            if (isActive && useAccentTint) accent.copy(alpha = 0.14f) else Color.Transparent
                                         )
                                         .combinedClickable(
                                             onClick = {
@@ -775,18 +584,61 @@ fun LyricsScreen(
                                             }
                                         )
                                         .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .then(if (isActive && useSoftEdge) Modifier.lyricsSoftEdge(true) else Modifier)
                                 ) {
-                                    Text(
-                                        text = line.text,
-                                        style = MaterialTheme.typography.titleLarge.copy(
-                                            fontSize = if (isActive) (fontSizeSp + 2f).sp else fontSizeSp.sp,
-                                            lineHeight = ((if (isActive) fontSizeSp + 2f else fontSizeSp) * 1.38f).sp,
-                                            fontWeight = if (isActive || !lyrics.isSynced) FontWeight.Bold else FontWeight.Medium
-                                        ),
-                                        color = targetColor,
-                                        textAlign = if (centeredAlign) TextAlign.Center else TextAlign.Start,
-                                        modifier = Modifier.fillMaxWidth()
+                                    val lineStyle = MaterialTheme.typography.titleLarge.copy(
+                                        fontSize = if (isActive) (fontSizeSp + 2f).sp else fontSizeSp.sp,
+                                        lineHeight = ((if (isActive) fontSizeSp + 2f else fontSizeSp) * 1.38f).sp,
+                                        fontWeight = if (isActive || !lyrics.isSynced) FontWeight.Bold else FontWeight.Medium
                                     )
+                                    val align = if (centeredAlign) TextAlign.Center else TextAlign.Start
+                                    if (isInstrumentalGap && useInterludeDots) {
+                                        Box(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                            contentAlignment = if (centeredAlign) Alignment.Center else Alignment.CenterStart
+                                        ) {
+                                            LyricsInterludeDots(color = activeTextColor)
+                                        }
+                                    } else if (isActive && karaokeEnabled && !isStatic) {
+                                        val nextTs = lyrics.lines.getOrNull(index + 1)?.timestampMs
+                                        KaraokeLyricsText(
+                                            line = line,
+                                            nextLineTimestampMs = nextTs,
+                                            positionMs = progress.positionMs,
+                                            activeColor = activeTextColor,
+                                            upcomingColor = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.50f),
+                                            style = lineStyle,
+                                            textAlign = align,
+                                            enableGlow = useGlow,
+                                            enableWordBump = useWordBump,
+                                            enableShimmer = useShimmer,
+                                            enableFullLineSweep = useFullLineSweep,
+                                            intensity = intensity,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("lyrics_active_karaoke_line")
+                                        )
+                                    } else {
+                                        Text(
+                                            text = line.text,
+                                            style = lineStyle,
+                                            color = targetColor,
+                                            textAlign = align,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                                // Show interlude dots between active line and a long gap to the next line.
+                                if (isActive && useInterludeDots && lyrics.isSynced) {
+                                    val nextTs = lyrics.lines.getOrNull(index + 1)?.timestampMs
+                                    if (nextTs != null && nextTs - progress.positionMs > 4_000L && progress.positionMs - line.timestampMs > 2_500L) {
+                                        Box(
+                                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                            contentAlignment = if (centeredAlign) Alignment.Center else Alignment.CenterStart
+                                        ) {
+                                            LyricsInterludeDots(color = activeTextColor)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -832,7 +684,7 @@ fun LyricsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(18.dp)
                             ) {
-                                MikaTooltipIconButton(description = "Previous", onClick = onSkipPrevious, modifier = Modifier.size(44.dp)) {
+                                MikaTooltipIconButton(description = "Previous", onClick = onSkipPrevious, modifier = Modifier.size(48.dp)) {
                                     Icon(MikaIcons.PreviousBold, contentDescription = "Previous", modifier = Modifier.size(24.dp))
                                 }
                                 MikaIconTooltip(description = if (playbackState.isPlaying) "Pause" else "Play") {
@@ -852,7 +704,7 @@ fun LyricsScreen(
                                         }
                                     }
                                 }
-                                MikaTooltipIconButton(description = "Next", onClick = onSkipNext, modifier = Modifier.size(44.dp)) {
+                                MikaTooltipIconButton(description = "Next", onClick = onSkipNext, modifier = Modifier.size(48.dp)) {
                                     Icon(MikaIcons.NextBold, contentDescription = "Next", modifier = Modifier.size(24.dp))
                                 }
                             }

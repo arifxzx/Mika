@@ -1,6 +1,7 @@
 package dev.sagor.mika.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,14 +47,19 @@ import dev.sagor.mika.ui.components.MikaScreenHeader
 import dev.sagor.mika.ui.components.MikaSelectionTopBar
 import dev.sagor.mika.ui.components.MikaVerticalFastScroller
 import dev.sagor.mika.ui.components.SongRow
+import dev.sagor.mika.ui.components.SubpageHeader
 import dev.sagor.mika.ui.components.TrackArtwork
 import dev.sagor.mika.ui.icons.MikaIcons
+import dev.sagor.mika.ui.theme.LocalMikaSubpageHeaderStyles
 
 @Composable
 fun ArtistsScreen(
     artists: List<Artist>,
     onArtistClick: (Long) -> Unit,
     scrollToTopTrigger: Int = 0,
+    resumeUiEnabled: Boolean = false,
+    lastPlayedArtistId: Long = -1L,
+    onResumeArtist: ((Artist) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (artists.isEmpty()) {
@@ -73,16 +80,22 @@ fun ArtistsScreen(
         return
     }
 
-    val listState = rememberLazyListState()
+    val listState = dev.sagor.mika.ui.components.rememberPersistentLazyListState("artists_list")
     LaunchedEffect(scrollToTopTrigger) {
         if (scrollToTopTrigger > 0) {
             listState.animateScrollToItem(0)
         }
     }
+    val resumeArtist = if (resumeUiEnabled && lastPlayedArtistId > 0L) {
+        artists.firstOrNull { it.id == lastPlayedArtistId }
+    } else null
+    val accent = MaterialTheme.colorScheme.primary
     MikaVerticalFastScroller(
         listState = listState,
         totalItems = artists.size,
-        sectionLabelProvider = { idx -> artists.getOrNull(idx)?.name?.trim()?.firstOrNull()?.uppercase() },
+        sectionLabelProvider = { idx ->
+            artists.getOrNull(idx)?.name?.trim()?.firstOrNull()?.uppercase()
+        },
         modifier = modifier.fillMaxSize()
     ) {
         LazyColumn(
@@ -90,14 +103,17 @@ fun ArtistsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("artists_screen"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 120.dp),
+            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 120.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(artists, key = { "${it.id}_${it.name}" }, contentType = { "artist_row" }) { artist ->
+                val isLastPlayed = resumeUiEnabled && lastPlayedArtistId > 0L && artist.id == lastPlayedArtistId
                 Surface(
                     onClick = { onArtistClick(artist.id) },
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface
+                    color = if (isLastPlayed) accent.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface,
+                    border = if (isLastPlayed) BorderStroke(1.8.dp, accent) else null,
+                    modifier = if (isLastPlayed) Modifier.testTag("artist_row_last_played_${artist.id}") else Modifier
                 ) {
                     Row(
                         modifier = Modifier
@@ -220,38 +236,22 @@ fun ArtistDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        TrackArtwork(
-                            song = artist.representativeSong,
-                            cornerRadius = 64.dp,
-                            modifier = Modifier.size(128.dp)
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(text = artist.name, style = MaterialTheme.typography.headlineSmall)
-                        Text(
-                            text = "${artist.songCount} songs · ${artist.albumCount} albums",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(onClick = { onPlayAll(artistSongs, false) }) {
-                                Icon(MikaIcons.PlayBold, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Play All", fontWeight = FontWeight.Bold)
-                            }
-                            FilledTonalButton(onClick = { onPlayAll(artistSongs, true) }) {
-                                Icon(MikaIcons.Shuffle, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Shuffle", fontWeight = FontWeight.Bold)
-                            }
+                    SubpageHeader(
+                        style = LocalMikaSubpageHeaderStyles.current.artist,
+                        title = artist.name,
+                        subtitle = "${artist.songCount} songs · ${artist.albumCount} albums",
+                        backdropSong = artist.representativeSong,
+                        onPlayAll = { onPlayAll(artistSongs, false) },
+                        onShuffle = { onPlayAll(artistSongs, true) },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        artworkContent = { artModifier, _ ->
+                            TrackArtwork(
+                                song = artist.representativeSong,
+                                cornerRadius = 999.dp,
+                                modifier = artModifier
+                            )
                         }
-                    }
+                    )
                 }
 
                 if (artistAlbums.isNotEmpty()) {
@@ -260,10 +260,10 @@ fun ArtistDetailScreen(
                             Text(
                                 text = "Albums",
                                 style = MaterialTheme.typography.titleLarge,
-                                modifier = Modifier.padding(horizontal = 16.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp)
                             )
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 items(artistAlbums, key = { "${it.id}_${it.name}" }, contentType = { "artist_album_card" }) { album ->

@@ -1,0 +1,12 @@
+# Third-Party Licenses
+
+## OkHttp
+- **Project:** square/okhttp
+- **License:** Apache License 2.0
+
+## AndroidX Media3 (ExoPlayer & DASH)
+- **Project:** androidx/media
+- **License:** Apache License 2.0
+
+## Data Sources
+- **Radio-Browser.info** — Live internet radio station directory (public domain data, free API, no key or license required).

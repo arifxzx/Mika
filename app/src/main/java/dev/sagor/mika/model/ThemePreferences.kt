@@ -135,8 +135,19 @@ enum class KillPlayerOnDismissMode(val label: String) {
 
 enum class NotificationTapAction(val label: String) {
     OPEN_APP("Open App"),
-    OPEN_MINIPLAYER("Open Miniplayer"),
+    OPEN_MINIPLAYER("Open Full Player"),
     OPEN_QUEUE("Open Queue")
+}
+
+enum class PartyModeColorPreset(val label: String) {
+    THEME("Theme"),
+    NEON_PINK("Neon Pink"),
+    ELECTRIC_CYAN("Electric Cyan"),
+    SUNSET_GOLD("Sunset Gold"),
+    EMERALD("Emerald"),
+    ROYAL_VIOLET("Royal Violet"),
+    CRIMSON("Crimson"),
+    ICE_BLUE("Ice Blue")
 }
 
 const val MIN_AUTO_KILL_IDLE_MINUTES = 1
@@ -145,6 +156,8 @@ const val DEFAULT_AUTO_KILL_IDLE_MINUTES = 30
 
 fun clampAutoKillIdleMinutes(minutes: Int): Int =
     if (minutes <= 0) 0 else minutes.coerceIn(MIN_AUTO_KILL_IDLE_MINUTES, MAX_AUTO_KILL_IDLE_MINUTES)
+
+val defaultHiddenStatsSections: Set<StatsSectionId> = emptySet()
 
 @Immutable
 data class AppSettings(
@@ -167,18 +180,17 @@ data class AppSettings(
     val skipIntervalSec: Int = 5,
     val rememberLastPosition: Boolean = true,
     val showLyricsBadges: Boolean = true,
-    val fontScale: Float = 0.95f,
+    val fontScale: Float = 0.90f,
     val generalFont: MikaFontOption = MikaFontOption.LEXEND_DECA,
     val headingFont: MikaFontOption = MikaFontOption.LEXEND_DECA,
-    val appIconScale: Float = 0.95f,
+    val appIconScale: Float = 0.90f,
     val cornerRadiusDp: Int = 12,
-    val seekBarStyle: SeekBarStyle = SeekBarStyle.SLEEK_CAPSULE,
+    val seekBarStyle: SeekBarStyle = SeekBarStyle.REAL_WAVEFORM,
     val showActualWaveformSeekbar: Boolean = false,
     val showLiveWaveformSeekbar: Boolean = false,
     val playbackIconStyle: PlaybackIconStyle = PlaybackIconStyle.BROKEN,
     val enabledTabs: List<MainTab> = listOf(
         MainTab.SONGS,
-        MainTab.PLAYLISTS,
         MainTab.ALBUMS,
         MainTab.ARTISTS,
         MainTab.GENRES
@@ -187,12 +199,23 @@ data class AppSettings(
     val tabTapAction: TabTapAction = TabTapAction.SCROLL_TOP,
     val tabLongPressAction: TabLongPressAction = TabLongPressAction.CUSTOMIZE_TABS,
     val excludedFolders: Set<String> = emptySet(),
+    val pinnedPlaylistKeys: Set<String> = emptySet(),
     val minDurationSec: Int = 0,
     val minFileSizeKb: Int = 0,
     val obeyNoMedia: Boolean = true,
     val autoScanOnStartup: Boolean = true,
     val extensionBlacklist: Set<String> = emptySet(),
+    val extensionBlacklistEnabled: Boolean = false,
     val groupArtworkByAlbum: Boolean = false,
+    val enableArtworkCache: Boolean = true,
+    val uniqueArtworkHash: Boolean = true,
+    val forceSquaredTrackThumbnail: Boolean = false,
+    val trackThumbnailSizeDp: Int = 0,
+    val trackTileHeightDp: Int = 0,
+    val albumHeaderStyle: SubpageHeaderStyle = SubpageHeaderStyle.COMPACT,
+    val artistHeaderStyle: SubpageHeaderStyle = SubpageHeaderStyle.COMPACT,
+    val genreHeaderStyle: SubpageHeaderStyle = SubpageHeaderStyle.COMPACT,
+    val playlistHeaderStyle: SubpageHeaderStyle = SubpageHeaderStyle.COMPACT,
     val showActualArtworkRatio: Boolean = false,
     val showActualArtworkInLists: Boolean = false,
     val showLikeButtonInList: Boolean = false,
@@ -204,7 +227,7 @@ data class AppSettings(
     val playingTrackHighlightStyle: PlayingTrackHighlightStyle = PlayingTrackHighlightStyle.AURORA_GLOW,
     val songTileStyle: SongTileStyle = SongTileStyle.CLASSIC_ROW,
     val statsSectionOrder: List<StatsSectionId> = StatsSectionId.entries,
-    val hiddenStatsSections: Set<StatsSectionId> = emptySet(),
+    val hiddenStatsSections: Set<StatsSectionId> = defaultHiddenStatsSections,
     val swipeToOpenDrawer: Boolean = true,
     // Independent per-tab sorting
     val playlistSortField: PlaylistSortField = PlaylistSortField.CREATED_AT,
@@ -216,12 +239,15 @@ data class AppSettings(
     val artistSortField: ArtistSortField = ArtistSortField.NAME,
     val artistSortDirection: SortDirection = SortDirection.ASCENDING,
     // Customizable bottom navigation bar
-    val showBottomNavBar: Boolean = false,
+    val showBottomNavBar: Boolean = true,
     val bottomNavMode: BottomNavMode = BottomNavMode.DESTINATIONS,
-    val hideTopLibraryTabs: Boolean = false,
-    val bottomNavStyle: BottomNavStyle = BottomNavStyle.CAPSULE_DOCK,
+    val hideTopLibraryTabs: Boolean = true,
+    val bottomNavStyle: BottomNavStyle = BottomNavStyle.CLASSIC_BAR,
+    val navBarPosition: NavBarPosition = NavBarPosition.BOTTOM,
     val bottomNavOrder: List<BottomNavDest> = BottomNavDest.entries,
-    val hiddenBottomNavItems: Set<BottomNavDest> = emptySet(),
+    val hiddenBottomNavItems: Set<BottomNavDest> = defaultHiddenBottomNavItems,
+    val libraryFabAction: LibraryFabAction = LibraryFabAction.NONE,
+    val enabledPipModes: Set<PipContentMode> = emptySet(),
     // Simultaneous / mixed playback with other player apps
     val allowSimultaneousPlayback: Boolean = false,
     // Auto Scan & Manual Folder additions
@@ -229,6 +255,9 @@ data class AppSettings(
     val autoScanVideo: Boolean = true,
     val includeVideosInLibrary: Boolean = false,
     val videoGridView: Boolean = false,
+    val videoViewMode: String = "LIST",
+    val videoSortField: VideoSortField = VideoSortField.DATE_ADDED,
+    val videoSortDirection: SortDirection = SortDirection.DESCENDING,
     val rememberVideoPosition: Boolean = true,
     val autoRotateVideo: Boolean = true,
     val defaultVideoSpeed: Float = 1.0f,
@@ -246,9 +275,9 @@ data class AppSettings(
     val autoBackupIntervalDays: Int = 0,
     val lastAutoBackupAtMs: Long = 0L,
     val backupLocationUri: String = "",
-    val backupLocationLabel: String = "Internal Storage/Mika/Backups",
+    val backupLocationLabel: String = "Internal Storage/Mika Player/Backups",
     // App Icon Customization
-    val appIconPreset: AppIconPreset = AppIconPreset.BOY,
+    val appIconPreset: AppIconPreset = AppIconPreset.DEFAULT,
     // Included SAF audio & video folder URIs
     val includedFolderUris: Set<String> = emptySet(),
     val videoFolderUris: Set<String> = emptySet(),
@@ -276,9 +305,18 @@ data class AppSettings(
     val onNotificationTap: NotificationTapAction = NotificationTapAction.OPEN_MINIPLAYER,
     val dismissibleMiniplayer: Boolean = true,
     val autoKillIdleMinutes: Int = DEFAULT_AUTO_KILL_IDLE_MINUTES,
+    val notificationStyle: NotificationStyle = NotificationStyle.MEDIA_DEFAULT,
+    val showNotificationControlsOnLockScreen: Boolean = true,
+    val showNotificationArtwork: Boolean = true,
+    val notificationShowPrevious: Boolean = true,
+    val notificationShowPlayPause: Boolean = true,
+    val notificationShowNext: Boolean = true,
+    val notificationShowFavorite: Boolean = true,
+    val notificationShowClose: Boolean = true,
+    val notificationCustomButtons: List<NotificationActionButton> = defaultNotificationCustomButtons,
     // Visual Effects & Player Background
     val enableBlurEffect: Boolean = false,
-    val enableGlowEffect: Boolean = true,
+    val enableGlowEffect: Boolean = false,
     val enableParallaxEffect: Boolean = false,
     val backgroundEffect: BackgroundEffect = BackgroundEffect.NONE,
     val playerBackgroundMode: PlayerBackgroundMode = PlayerBackgroundMode.NONE,
@@ -301,6 +339,16 @@ data class AppSettings(
     val forceMiniPlayerTrackColors: Boolean = false,
     val usePitchBlack: Boolean = false,
     val customDarkAccentArgb: Long = 0L,
+    // Party Mode & Resume UI
+    val partyModeEnabled: Boolean = false,
+    val partyModeEdgeColorsSwitching: Boolean = false,
+    val partyModePulseEnabled: Boolean = true,
+    val partyModeColorPreset: PartyModeColorPreset = PartyModeColorPreset.THEME,
+    val partyModeThicknessDp: Float = 3.5f,
+    val partyModeRotationEnabled: Boolean = true,
+    val partyModeRotationSpeed: Float = 1.0f,
+    val floatingMiniPlayerEnabled: Boolean = false,
+    val resumeUiEnabled: Boolean = false,
     // Artwork Gestures (legacy fields kept synced + separate Player vs Song List contexts)
     val doubleTapToToggleLyrics: Boolean = true,
     val artworkTapAction: ArtworkGestureAction = ArtworkGestureAction.ARTWORK_OPEN,
@@ -320,5 +368,20 @@ data class AppSettings(
     val widgetConfig: WidgetConfig = WidgetConfig(),
     // Mini Player & Full Screen Player Customization
     val miniPlayerConfig: MiniPlayerConfig = MiniPlayerConfig(),
-    val fullPlayerConfig: FullPlayerConfig = FullPlayerConfig()
+    val fullPlayerConfig: FullPlayerConfig = FullPlayerConfig(),
+    // Lyrics View Customization
+    val lyricsConfig: LyricsCustomizationConfig = LyricsCustomizationConfig(),
+    // Code-generated App Background Wallpaper
+    val appBackgroundWallpaper: AppBackgroundWallpaper = AppBackgroundWallpaper.NONE,
+    val appBackgroundApplyTarget: BackgroundApplyTarget = BackgroundApplyTarget.BOTH,
+    val appBackgroundBlurEnabled: Boolean = true,
+    val appBackgroundBlurIntensity: Float = 0.5f,
+    val appBackgroundAnimated: Boolean = false,
+    val appBackgroundAnimationSpeed: Float = 1.0f,
+    // Local User Profile
+    val userProfileName: String = "Music Lover",
+    val userProfileBio: String = "Personal listening dashboard",
+    val userProfileAvatarUri: String = "",
+    // Trash maintenance
+    val autoPurgeTrash30Days: Boolean = false
 )

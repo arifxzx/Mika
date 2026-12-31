@@ -5,7 +5,6 @@ import java.security.MessageDigest
 
 enum class MainTab(val label: String) {
     SONGS("Songs"),
-    PLAYLISTS("Playlists"),
     ALBUMS("Albums"),
     ARTISTS("Artists"),
     GENRES("Genres")
@@ -33,11 +32,12 @@ enum class SortDirection(val label: String) {
 }
 
 enum class PlaylistSortField(val label: String) {
-    NAME("Playlist name"),
+    NAME("Name"),
     TRACK_COUNT("Track count"),
+    DURATION("Total duration"),
     CREATED_AT("Date created"),
+    UPDATED_AT("Recently modified"),
     LAST_PLAYED("Recently played"),
-    DURATION("Duration"),
     AVG_DURATION("Avg length")
 }
 
@@ -118,7 +118,11 @@ data class Song(
     val bitrate: Int = 0,
     val hasArtwork: Boolean = false,
     val artworkExtracted: Boolean = false,
-    val extractedAt: Long = 0L
+    val extractedAt: Long = 0L,
+    val customAccentArgb: Long = 0L,
+    val isLiveStream: Boolean = false,
+    val streamLogoUrl: String = "",
+    val radioStationUuid: String = ""
 ) {
     fun resolvedTrackKey(): String =
         trackKey.ifBlank { computeTrackKey(filePath = filePath, contentUri = contentUri, id = id) }
@@ -182,7 +186,8 @@ data class Playlist(
     val name: String,
     val createdAt: Long,
     val lastPlayedAt: Long,
-    val songs: List<Song> = emptyList()
+    val songs: List<Song> = emptyList(),
+    val updatedAt: Long = createdAt
 ) {
     val songCount: Int get() = songs.size
     private var cachedTotalDurationMs: Long = -1L
@@ -207,13 +212,68 @@ data class FolderItem(
     val subfolderCount: Int,
     val representativeSong: Song?,
     val totalDurationMs: Long = 0L,
-    val totalSizeBytes: Long = 0L
+    val totalSizeBytes: Long = 0L,
+    val videoCount: Int = 0,
+    val representativeVideo: VideoItem? = null
+) {
+    val totalCount: Int get() = songCount + videoCount
+}
+
+/**
+ * Normalizes a filesystem folder path so audio and video entries from the same physical folder
+ * collapse to one canonical key (leading slash, forward slashes, no duplicate/trailing slashes).
+ */
+fun normalizeFolderPath(rawPath: String): String {
+    val trimmed = rawPath.trim().replace('\\', '/')
+    if (trimmed.isEmpty()) return ""
+    val collapsed = trimmed.replace(Regex("/+"), "/")
+    val withoutTrailing = if (collapsed.length > 1) collapsed.trimEnd('/') else collapsed
+    val withLeadingSlash = if (withoutTrailing.startsWith("/")) withoutTrailing else "/$withoutTrailing"
+    return when {
+        withLeadingSlash.equals("/sdcard", ignoreCase = true) ||
+            withLeadingSlash.equals("/storage/self/primary", ignoreCase = true) -> "/storage/emulated/0"
+        withLeadingSlash.startsWith("/sdcard/", ignoreCase = true) ->
+            "/storage/emulated/0" + withLeadingSlash.substring("/sdcard".length)
+        withLeadingSlash.startsWith("/storage/self/primary/", ignoreCase = true) ->
+            "/storage/emulated/0" + withLeadingSlash.substring("/storage/self/primary".length)
+        else -> withLeadingSlash
+    }
+}
+
+/**
+ * Case-insensitive canonical key for matching physical folders across scanners on Android storage.
+ */
+fun folderPathCanonicalKey(rawPath: String): String =
+    normalizeFolderPath(rawPath).lowercase(java.util.Locale.ROOT)
+
+/**
+ * Resolves a video's normalized physical folder path. Falls back to matching a unique audio folder
+ * with the same folder name when a video entry has no explicit folderPath, and otherwise places it
+ * under `/Videos/<folderName>`.
+ */
+fun resolveUnifiedVideoFolderPath(
+    video: VideoItem,
+    uniqueAudioPathByLowerName: Map<String, String> = emptyMap()
+): String {
+    val explicit = normalizeFolderPath(video.folderPath)
+    if (explicit.isNotEmpty()) return explicit
+    val fallbackName = video.folderName.trim().ifBlank { "Videos" }
+    val matchedAudioPath = uniqueAudioPathByLowerName[fallbackName.lowercase(java.util.Locale.ROOT)]
+    return matchedAudioPath ?: normalizeFolderPath("/Videos/$fallbackName")
+}
+
+@Immutable
+data class LyricWord(
+    val timestampMs: Long,
+    val text: String,
+    val endTimestampMs: Long = 0L
 )
 
 @Immutable
 data class LyricLine(
     val timestampMs: Long,
-    val text: String
+    val text: String,
+    val words: List<LyricWord> = emptyList()
 )
 
 @Immutable
@@ -272,15 +332,6 @@ data class DailyListeningStat(
 )
 
 @Immutable
-data class CodecEfficiencyStat(
-    val codec: String,
-    val trackCount: Int,
-    val totalSizeBytes: Long,
-    val totalDurationMs: Long,
-    val mbPerMinute: Float
-)
-
-@Immutable
 data class AnalyticsLeaderRow(
     val title: String,
     val subtitle: String,
@@ -301,7 +352,6 @@ data class ListeningAnalyticsData(
     val ratedTracksCount: Int = 0,
     val moodTaggedCount: Int = 0,
     val dailyActivity: List<DailyListeningStat> = emptyList(),
-    val codecEfficiency: List<CodecEfficiencyStat> = emptyList(),
     val topArtistsTable: List<AnalyticsLeaderRow> = emptyList(),
     val topAlbumsTable: List<AnalyticsLeaderRow> = emptyList(),
     val topGenresTable: List<AnalyticsLeaderRow> = emptyList(),

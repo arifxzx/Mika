@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -62,7 +63,7 @@ import dev.sagor.mika.model.SongTileStyle
 import dev.sagor.mika.model.TrackSwipeAction
 import dev.sagor.mika.model.isVideoTrack
 import dev.sagor.mika.ui.icons.MikaIcons
-import dev.sagor.mika.ui.theme.LocalMikaActualArtworkRatio
+import dev.sagor.mika.ui.theme.LocalMikaActualArtworkInLists
 import dev.sagor.mika.ui.theme.LocalMikaColors
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -72,6 +73,7 @@ import dev.sagor.mika.ui.theme.LocalMikaOnListArtworkGesture
 import dev.sagor.mika.ui.theme.LocalMikaPlayingHighlightStyle
 import dev.sagor.mika.ui.theme.LocalMikaSongTileStyle
 import dev.sagor.mika.ui.theme.LocalMikaTrackSwipeEnabled
+import dev.sagor.mika.ui.theme.LocalMikaTrackTileConfig
 import dev.sagor.mika.ui.theme.mikaScaledIcon
 import dev.sagor.mika.util.Formatters
 import kotlinx.coroutines.launch
@@ -116,10 +118,13 @@ fun SongRow(
     val swipeEnabled = LocalMikaTrackSwipeEnabled.current
     val highlightStyle = LocalMikaPlayingHighlightStyle.current
     val tileStyle = LocalMikaSongTileStyle.current
-    val tileShape = remember(mikaColors.cornerRadiusDp, tileStyle) {
-        when (tileStyle) {
-            SongTileStyle.COMPACT_DENSE -> RoundedCornerShape(mikaColors.cornerRadiusDp.coerceIn(8, 12).dp)
-            SongTileStyle.GLASS_TILE -> RoundedCornerShape(mikaColors.cornerRadiusDp.coerceIn(12, 14).dp)
+    val tileConfig = LocalMikaTrackTileConfig.current
+    val tileShape = remember(mikaColors.cornerRadiusDp, tileStyle, highlightStyle, isCurrentTrack) {
+        when {
+            (isCurrentTrack && highlightStyle == PlayingTrackHighlightStyle.FULL_RECTANGLE) ||
+                tileStyle == SongTileStyle.DIVIDER_FLAT -> RoundedCornerShape(0.dp)
+            tileStyle == SongTileStyle.COMPACT_DENSE -> RoundedCornerShape(mikaColors.cornerRadiusDp.coerceIn(8, 12).dp)
+            tileStyle == SongTileStyle.GLASS_TILE -> RoundedCornerShape(mikaColors.cornerRadiusDp.coerceIn(12, 14).dp)
             else -> shape
         }
     }
@@ -172,10 +177,13 @@ fun SongRow(
                 )
             PlayingTrackHighlightStyle.SUBTLE_TINT -> Modifier
                 .background(accent.copy(alpha = 0.10f))
+            PlayingTrackHighlightStyle.FULL_RECTANGLE -> Modifier
+                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = if (mikaColors.isDark) 0.72f else 0.88f))
         }
         else -> when (tileStyle) {
             SongTileStyle.CLASSIC_ROW,
-            SongTileStyle.COMPACT_DENSE -> Modifier
+            SongTileStyle.COMPACT_DENSE,
+            SongTileStyle.DIVIDER_FLAT -> Modifier
             SongTileStyle.ELEVATED_CARD -> Modifier
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f), tileShape)
@@ -239,22 +247,29 @@ fun SongRow(
             SongTileStyle.COMPACT_DENSE -> 5.dp
             SongTileStyle.ELEVATED_CARD, SongTileStyle.GLASS_TILE -> 9.dp
             SongTileStyle.SHOWCASE_META -> 10.dp
-            SongTileStyle.CLASSIC_ROW -> 8.dp
+            SongTileStyle.CLASSIC_ROW, SongTileStyle.DIVIDER_FLAT -> 8.dp
         }
-        val artSize = when (tileStyle) {
+        val baseArtSize = when (tileStyle) {
             SongTileStyle.COMPACT_DENSE -> 44.dp
             SongTileStyle.SHOWCASE_META -> 62.dp
             else -> 54.dp
         }
+        val artSize = if (tileConfig.thumbnailSizeDp > 0) tileConfig.thumbnailSizeDp.dp else baseArtSize
         val artCorner = when (tileStyle) {
             SongTileStyle.COMPACT_DENSE -> 9.dp
             SongTileStyle.SHOWCASE_META -> 13.dp
+            SongTileStyle.DIVIDER_FLAT -> 6.dp
             else -> 11.dp
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(
+                    if (tileConfig.tileHeightDp > 0) {
+                        Modifier.heightIn(min = tileConfig.tileHeightDp.dp)
+                    } else Modifier
+                )
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .clip(tileShape)
                 .then(rowBackground)
@@ -418,7 +433,7 @@ fun SongRow(
                     cornerRadius = artCorner,
                     isCurrentTrack = isCurrentTrack,
                     isPlaying = isPlaying,
-                    preserveAspectRatio = LocalMikaActualArtworkRatio.current,
+                    preserveAspectRatio = !tileConfig.forceSquared && LocalMikaActualArtworkInLists.current,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -627,6 +642,135 @@ fun SongRow(
                     }
                 }
             }
+        }
+        if (tileStyle == SongTileStyle.DIVIDER_FLAT) {
+            androidx.compose.material3.HorizontalDivider(
+                thickness = 0.6.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = artSize + 24.dp, end = 12.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun MikaSwipeableRow(
+    key: Any,
+    isFavorite: Boolean,
+    swipeLeftAction: TrackSwipeAction,
+    swipeRightAction: TrackSwipeAction,
+    onExecuteSwipeAction: ((TrackSwipeAction) -> Unit)?,
+    enabled: Boolean = true,
+    shape: RoundedCornerShape = RoundedCornerShape(12.dp),
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 84.dp.toPx() }
+    val maxSwipePx = with(density) { 126.dp.toPx() }
+    val offsetX = remember(key) { Animatable(0f) }
+
+    val latestSwipeLeft by rememberUpdatedState(swipeLeftAction)
+    val latestSwipeRight by rememberUpdatedState(swipeRightAction)
+    val latestOnSwipe by rememberUpdatedState(onExecuteSwipeAction)
+
+    val canSwipe = enabled && onExecuteSwipeAction != null &&
+        (swipeLeftAction != TrackSwipeAction.NONE || swipeRightAction != TrackSwipeAction.NONE)
+
+    val swipeDirection by remember {
+        derivedStateOf {
+            val x = offsetX.value
+            when {
+                x > 14f -> 1
+                x < -14f -> -1
+                else -> 0
+            }
+        }
+    }
+    val activeSwipeAction = when (swipeDirection) {
+        1 -> swipeRightAction
+        -1 -> swipeLeftAction
+        else -> TrackSwipeAction.NONE
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+    ) {
+        if (canSwipe && activeSwipeAction != TrackSwipeAction.NONE) {
+            SongRowSwipeBackdrop(
+                activeSwipeAction = activeSwipeAction,
+                isFavorite = isFavorite,
+                isRight = swipeDirection > 0,
+                offsetProvider = { offsetX.value },
+                swipeThresholdPx = swipeThresholdPx,
+                accent = accent,
+                shape = shape,
+                modifier = Modifier.matchParentSize()
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .then(
+                    if (canSwipe) {
+                        Modifier.pointerInput(key, swipeLeftAction, swipeRightAction) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    val x = offsetX.value
+                                    val triggered = when {
+                                        x >= swipeThresholdPx && latestSwipeRight != TrackSwipeAction.NONE -> latestSwipeRight
+                                        x <= -swipeThresholdPx && latestSwipeLeft != TrackSwipeAction.NONE -> latestSwipeLeft
+                                        else -> TrackSwipeAction.NONE
+                                    }
+                                    if (triggered != TrackSwipeAction.NONE) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        latestOnSwipe?.invoke(triggered)
+                                    }
+                                    scope.launch {
+                                        offsetX.animateTo(
+                                            0f,
+                                            spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        )
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch {
+                                        offsetX.animateTo(
+                                            0f,
+                                            spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        )
+                                    }
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    val damping = if (abs(offsetX.value) >= swipeThresholdPx) 0.42f else 0.92f
+                                    val current = offsetX.value + dragAmount * damping
+                                    val clamped = when {
+                                        current > 0f && latestSwipeRight == TrackSwipeAction.NONE -> 0f
+                                        current < 0f && latestSwipeLeft == TrackSwipeAction.NONE -> 0f
+                                        else -> current.coerceIn(-maxSwipePx, maxSwipePx)
+                                    }
+                                    scope.launch { offsetX.snapTo(clamped) }
+                                }
+                            )
+                        }
+                    } else Modifier
+                )
+        ) {
+            content()
         }
     }
 }

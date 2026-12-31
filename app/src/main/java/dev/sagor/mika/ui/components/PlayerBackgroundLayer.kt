@@ -38,7 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import dev.sagor.mika.ui.components.MikaSwitch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
@@ -64,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -71,11 +73,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import dev.sagor.mika.model.AppBackgroundWallpaper
 import dev.sagor.mika.model.AppSettings
+import dev.sagor.mika.model.BackgroundApplyTarget
 import dev.sagor.mika.model.BackgroundEffect
 import dev.sagor.mika.model.PlayerBackgroundMode
 import dev.sagor.mika.model.Song
 import dev.sagor.mika.ui.icons.MikaIcons
+import dev.sagor.mika.ui.screens.settings.components.SettingsDropdownOption
+import dev.sagor.mika.ui.screens.settings.components.SettingsDropdownRow
 import dev.sagor.mika.ui.theme.mikaScaledIcon
 import dev.sagor.mika.ui.theme.rememberIsAppForeground
 import java.util.Calendar
@@ -144,28 +150,53 @@ fun PlayerBackgroundLayer(
     }
 
     val isForeground = rememberIsAppForeground()
-    val animPhaseState: State<Float> = if (isForeground && isExpanded && (settings.playerBackgroundAnimated || settings.backgroundEffect != BackgroundEffect.NONE)) {
-        val transition = rememberInfiniteTransition(label = "player_bg_anim")
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 12000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "bg_phase"
-        )
-    } else {
-        remember { mutableFloatStateOf(0.2f) }
+    val shouldAnimateBg = isForeground && isExpanded && (settings.playerBackgroundAnimated || settings.backgroundEffect != BackgroundEffect.NONE)
+    val continuousTimeState = remember { mutableFloatStateOf(0f) }
+    androidx.compose.runtime.LaunchedEffect(shouldAnimateBg) {
+        if (!shouldAnimateBg) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { frameNanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.08f)
+                    continuousTimeState.floatValue += dt
+                }
+                lastNanos = frameNanos
+            }
+        }
+    }
+    // Periodic 0..1 phase derived smoothly from continuousTimeState (for mesh/ambient integer harmonics)
+    val animPhaseState: State<Float> = remember {
+        androidx.compose.runtime.derivedStateOf { (continuousTimeState.floatValue / 14f) % 1f }
     }
 
-    val blurDp = settings.playerBackgroundBlurDp.coerceIn(0, 28)
+    val blurDp = if (settings.enableBlurEffect) {
+        settings.playerBackgroundBlurDp.coerceAtLeast(16).coerceIn(0, 28)
+    } else {
+        settings.playerBackgroundBlurDp.coerceIn(0, 28)
+    }
     val dimAlpha = settings.playerBackgroundDimAlpha.coerceIn(0.15f, 0.75f)
     val intensity = settings.playerBackgroundIntensity.coerceIn(0.4f, 1.6f)
 
+    val useSharedWallpaper = settings.appBackgroundWallpaper != AppBackgroundWallpaper.NONE &&
+        settings.appBackgroundApplyTarget != BackgroundApplyTarget.APP_ONLY
     Box(modifier = modifier.fillMaxSize()) {
-        // 1. Base background mode
-        when (settings.playerBackgroundMode) {
+        // 1. Shared code-generated background (when applied to Player or Both) or base mode
+        if (useSharedWallpaper) {
+            AppWallpaperBackground(
+                wallpaper = settings.appBackgroundWallpaper,
+                blurEnabled = settings.appBackgroundBlurEnabled,
+                blurIntensity = settings.appBackgroundBlurIntensity,
+                animated = settings.appBackgroundAnimated,
+                animationSpeed = settings.appBackgroundAnimationSpeed,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = (dimAlpha * 0.45f).coerceIn(0.08f, 0.35f)))
+            )
+        } else when (settings.playerBackgroundMode) {
             PlayerBackgroundMode.NONE -> {
                 Box(
                     modifier = Modifier
@@ -199,6 +230,7 @@ fun PlayerBackgroundLayer(
                 )
             }
             PlayerBackgroundMode.CUSTOM -> {
+                val context = LocalContext.current
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -206,7 +238,16 @@ fun PlayerBackgroundLayer(
                 )
                 val parsedCustomUri = remember(settings.playerBackgroundCustomUri) {
                     settings.playerBackgroundCustomUri.takeIf { it.isNotBlank() }?.let { raw ->
-                        runCatching { Uri.parse(raw) }.getOrNull()
+                        runCatching {
+                            val parsed = Uri.parse(raw)
+                            val path = parsed.path
+                            if (parsed.scheme == "file" && path != null && path.contains("/files/player_bg_custom_")) {
+                                val fileName = path.substringAfterLast('/')
+                                Uri.fromFile(java.io.File(dev.sagor.mika.cache.CacheStorage.backgroundsDir(context), fileName))
+                            } else {
+                                parsed
+                            }
+                        }.getOrNull()
                     }
                 }
                 if (parsedCustomUri != null) {
@@ -231,23 +272,30 @@ fun PlayerBackgroundLayer(
                 )
             }
             PlayerBackgroundMode.MESH_GRADIENT -> {
+                val cMid = remember(c1, c2) { androidx.compose.ui.graphics.lerp(c1, c2, 0.5f) }
                 val meshColors1 = remember(c1, intensity) {
+                    val peak = (0.50f * intensity).coerceIn(0.14f, 0.88f)
                     listOf(
-                        c1.copy(alpha = (0.44f * intensity).coerceIn(0.12f, 0.85f)),
-                        c1.copy(alpha = (0.14f * intensity).coerceIn(0.04f, 0.42f)),
+                        c1.copy(alpha = peak),
+                        c1.copy(alpha = peak * 0.52f),
+                        c1.copy(alpha = peak * 0.18f),
                         Color.Transparent
                     )
                 }
                 val meshColors2 = remember(c2, intensity) {
+                    val peak = (0.46f * intensity).coerceIn(0.12f, 0.84f)
                     listOf(
-                        c2.copy(alpha = (0.40f * intensity).coerceIn(0.10f, 0.82f)),
-                        c2.copy(alpha = (0.12f * intensity).coerceIn(0.03f, 0.36f)),
+                        c2.copy(alpha = peak),
+                        c2.copy(alpha = peak * 0.48f),
+                        c2.copy(alpha = peak * 0.15f),
                         Color.Transparent
                     )
                 }
-                val meshColors3 = remember(c1, intensity) {
+                val meshColors3 = remember(cMid, intensity) {
+                    val peak = (0.30f * intensity).coerceIn(0.08f, 0.62f)
                     listOf(
-                        c1.copy(alpha = (0.24f * intensity).coerceIn(0.06f, 0.56f)),
+                        cMid.copy(alpha = peak),
+                        cMid.copy(alpha = peak * 0.36f),
                         Color.Transparent
                     )
                 }
@@ -272,31 +320,31 @@ fun PlayerBackgroundLayer(
                         brush = Brush.radialGradient(
                             colors = meshColors1,
                             center = Offset(cx1, cy1),
-                            radius = size.width * 0.90f
+                            radius = size.width * 0.96f
                         ),
-                        radius = size.width * 0.90f,
+                        radius = size.width * 0.96f,
                         center = Offset(cx1, cy1)
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = meshColors2,
                             center = Offset(cx2, cy2),
-                            radius = size.width * 0.92f
+                            radius = size.width * 0.98f
                         ),
-                        radius = size.width * 0.92f,
+                        radius = size.width * 0.98f,
                         center = Offset(cx2, cy2)
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = meshColors3,
                             center = Offset(cx3, cy3),
-                            radius = size.width * 0.78f
+                            radius = size.width * 0.84f
                         ),
-                        radius = size.width * 0.78f,
+                        radius = size.width * 0.84f,
                         center = Offset(cx3, cy3)
                     )
                 }
-                val meshDim = (dimAlpha - 0.25f).coerceIn(0f, 0.50f)
+                val meshDim = (dimAlpha - 0.28f).coerceIn(0f, 0.46f)
                 if (meshDim > 0.01f) {
                     Box(
                         modifier = Modifier
@@ -306,22 +354,23 @@ fun PlayerBackgroundLayer(
                 }
             }
             PlayerBackgroundMode.AMBIENT_LIGHTS -> {
+                val cMid = remember(c1, c2) { androidx.compose.ui.graphics.lerp(c1, c2, 0.45f) }
                 val ambColor1 = remember(c1, intensity) {
-                    val base = c1.copy(alpha = (0.48f * intensity).coerceIn(0.12f, 0.85f))
-                    listOf(base, base.copy(alpha = base.alpha * 0.35f), Color.Transparent)
+                    val base = c1.copy(alpha = (0.52f * intensity).coerceIn(0.14f, 0.88f))
+                    listOf(base, base.copy(alpha = base.alpha * 0.50f), base.copy(alpha = base.alpha * 0.16f), Color.Transparent)
                 }
                 val ambColor2 = remember(c2, intensity) {
-                    val base = c2.copy(alpha = (0.42f * intensity).coerceIn(0.10f, 0.80f))
-                    listOf(base, base.copy(alpha = base.alpha * 0.35f), Color.Transparent)
+                    val base = c2.copy(alpha = (0.46f * intensity).coerceIn(0.12f, 0.84f))
+                    listOf(base, base.copy(alpha = base.alpha * 0.48f), base.copy(alpha = base.alpha * 0.14f), Color.Transparent)
                 }
-                val ambColor3 = remember(c1, intensity) {
-                    val base = c1.copy(alpha = (0.30f * intensity).coerceIn(0.08f, 0.65f))
-                    listOf(base, base.copy(alpha = base.alpha * 0.35f), Color.Transparent)
+                val ambColor3 = remember(cMid, intensity) {
+                    val base = cMid.copy(alpha = (0.34f * intensity).coerceIn(0.08f, 0.68f))
+                    listOf(base, base.copy(alpha = base.alpha * 0.42f), Color.Transparent)
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
+                        .background(baseBackgroundBrush)
                 )
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val animPhase = animPhaseState.value
@@ -397,13 +446,13 @@ fun PlayerBackgroundLayer(
                     }
                 }
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val animPhase = animPhaseState.value
+                    val t = continuousTimeState.floatValue * 0.08f
                     bokehSeeds.forEachIndexed { idx, (bx, by, rDp) ->
                         val driftY = if (settings.playerBackgroundAnimated) {
-                            ((by - animPhase * (0.25f + (idx % 3) * 0.10f) + 1f) % 1f)
+                            ((by - t * (0.28f + (idx % 3) * 0.11f)).mod(1f))
                         } else by
                         val swayX = if (settings.playerBackgroundAnimated) {
-                            0.04f * sin((animPhase * 2f * PI + idx * 0.8f).toFloat())
+                            0.045f * sin((t * 2f * PI + idx * 0.8f).toFloat())
                         } else 0f
                         val center = Offset(((bx + swayX).mod(1f)) * size.width, driftY * size.height)
                         val rPx = rDp.dp.toPx()
@@ -454,159 +503,351 @@ fun PlayerBackgroundLayer(
         if (resolvedEffect != BackgroundEffect.NONE) {
             val particlePath = remember { Path() }
             val particles = remember(resolvedEffect) {
-                val rnd = Random(resolvedEffect.ordinal * 97 + 7)
-                List(30) {
+                val rnd = Random(resolvedEffect.ordinal * 131 + 17)
+                val count = when (resolvedEffect) {
+                    BackgroundEffect.RAIN -> 48
+                    BackgroundEffect.STARS -> 64
+                    BackgroundEffect.SNOW -> 42
+                    BackgroundEffect.FIREFLIES -> 26
+                    BackgroundEffect.SAKURA -> 32
+                    BackgroundEffect.AUTUMN_LEAVES -> 24
+                    else -> 32
+                }
+                List(count) { idx ->
                     val x = rnd.nextFloat()
                     val y = rnd.nextFloat()
-                    val speed = 0.35f + rnd.nextFloat() * 0.95f
-                    val sizeFactor = 0.65f + rnd.nextFloat() * 0.75f
-                    floatArrayOf(x, y, speed, sizeFactor)
+                    val depth = 0.45f + (idx % 3) * 0.28f // far / mid / near parallax
+                    val speed = (0.32f + rnd.nextFloat() * 0.72f) * depth
+                    val sizeFactor = (0.62f + rnd.nextFloat() * 0.76f) * depth
+                    val seed = rnd.nextFloat() * 6.283185f
+                    floatArrayOf(x, y, speed, sizeFactor, depth, seed)
                 }
             }
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val animPhase = animPhaseState.value
+                // Continuous unbounded time => mathematically infinite flow with zero restart jump!
+                val tSec = continuousTimeState.floatValue
+                val tCycle = tSec * 0.082f
+                // Subtle ambient atmospheric wash tailored per effect
+                when (resolvedEffect) {
+                    BackgroundEffect.SNOW -> drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color(0xFFBAE6FD).copy(alpha = 0.08f), Color.Transparent, Color(0xFFE0F2FE).copy(alpha = 0.06f))
+                        )
+                    )
+                    BackgroundEffect.SAKURA -> drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFFFFB7D5).copy(alpha = 0.10f), Color.Transparent),
+                            center = Offset(size.width * 0.85f, size.height * 0.14f),
+                            radius = size.maxDimension * 0.65f
+                        )
+                    )
+                    BackgroundEffect.RAIN -> drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color(0xFF0F172A).copy(alpha = 0.14f), Color.Transparent, Color(0xFF1E3A5F).copy(alpha = 0.12f))
+                        )
+                    )
+                    BackgroundEffect.FIREFLIES -> drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF365314).copy(alpha = 0.08f), Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.78f),
+                            radius = size.maxDimension * 0.72f
+                        )
+                    )
+                    BackgroundEffect.AUTUMN_LEAVES -> drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFFEA580C).copy(alpha = 0.08f), Color.Transparent),
+                            center = Offset(size.width * 0.2f, size.height * 0.18f),
+                            radius = size.maxDimension * 0.65f
+                        )
+                    )
+                    BackgroundEffect.STARS -> drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF312E81).copy(alpha = 0.14f), Color(0xFF0F172A).copy(alpha = 0.06f), Color.Transparent),
+                            center = Offset(size.width * 0.3f, size.height * 0.25f),
+                            radius = size.maxDimension * 0.85f
+                        )
+                    )
+                    else -> {}
+                }
+
                 particles.forEachIndexed { idx, p ->
                     val px = p[0]
                     val py = p[1]
                     val speedScale = p[2]
                     val sizeScale = p[3]
-                    val phaseOffset = idx * 0.43f
-                    val yFrac = (py + animPhase * speedScale) % 1f
-                    val xSway = sin((animPhase * 2f * PI + phaseOffset).toDouble()).toFloat() * (12f + (idx % 3) * 6f).dp.toPx()
+                    val depth = p[4]
+                    val phaseOffset = p[5]
+                    val yFrac = (py + tCycle * speedScale).mod(1f)
+                    val swayAmp = (12f + depth * 18f).dp.toPx()
+                    val xSway = sin((tSec * (0.65f + (idx % 3) * 0.22f) + phaseOffset).toDouble()).toFloat() * swayAmp
                     val pos = Offset(
                         x = ((px * size.width) + xSway).mod(size.width),
                         y = yFrac * size.height
                     )
                     when (resolvedEffect) {
                         BackgroundEffect.SNOW -> {
-                            val r = (1.8f + (idx % 4) * 0.9f) * sizeScale
-                            val alpha = 0.28f + 0.34f * absSin(animPhase * 2f + phaseOffset)
+                            val r = (1.8f + (idx % 4) * 0.95f) * sizeScale
+                            val alpha = (0.28f + 0.48f * depth) * (0.76f + 0.24f * absSin(tSec * (1.2f + (idx % 3) * 0.3f) + phaseOffset))
+                            val rPx = r.dp.toPx()
+                            // Soft winter bokeh outer halo
                             drawCircle(
-                                color = Color.White.copy(alpha = alpha * 0.35f),
-                                radius = (r * 1.9f).dp.toPx(),
+                                brush = Brush.radialGradient(
+                                    colors = listOf(Color.White.copy(alpha = alpha * 0.48f), Color(0xFFE0F2FE).copy(alpha = alpha * 0.18f), Color.Transparent),
+                                    center = pos,
+                                    radius = rPx * 3.1f
+                                ),
+                                radius = rPx * 3.1f,
                                 center = pos
                             )
-                            drawCircle(
-                                color = Color.White.copy(alpha = alpha),
-                                radius = r.dp.toPx(),
-                                center = pos
-                            )
-                        }
-                        BackgroundEffect.SAKURA -> {
-                            val rot = animPhase * 360f * (if (idx % 2 == 0) 1f else -1f) + idx * 35f
-                            val petalR = (5.2f * sizeScale).dp.toPx()
-                            val petalColor = if (idx % 3 == 0) Color(0xFFFFD6EB) else Color(0xFFFFA8CE)
-                            rotate(degrees = rot, pivot = pos) {
-                                particlePath.reset()
-                                particlePath.moveTo(pos.x, pos.y - petalR)
-                                particlePath.cubicTo(
-                                    pos.x + petalR * 0.95f, pos.y - petalR * 0.55f,
-                                    pos.x + petalR * 0.72f, pos.y + petalR * 0.68f,
-                                    pos.x, pos.y + petalR * 0.85f
-                                )
-                                particlePath.cubicTo(
-                                    pos.x - petalR * 0.72f, pos.y + petalR * 0.68f,
-                                    pos.x - petalR * 0.95f, pos.y - petalR * 0.55f,
-                                    pos.x, pos.y - petalR * 0.45f
-                                )
-                                particlePath.close()
-                                drawPath(path = particlePath, color = petalColor.copy(alpha = 0.68f))
+                            if (depth > 0.72f && idx % 3 == 0) {
+                                // Realistic rotating 6-arm crystalline snowflake with delicate side barbs
+                                val rotDeg = tSec * (16f + (idx % 4) * 6f) * (if (idx % 2 == 0) 1f else -1f) + idx * 24f
+                                val arm = rPx * 2.15f
+                                val barbOffset = arm * 0.58f
+                                val barbLen = arm * 0.34f
+                                val strokeMain = (0.95.dp.toPx()).coerceAtLeast(1f)
+                                val strokeBarb = (0.65.dp.toPx()).coerceAtLeast(0.75f)
+                                rotate(degrees = rotDeg, pivot = pos) {
+                                    for (k in 0..2) {
+                                        val a = k * (PI.toFloat() / 3f)
+                                        val dx = cos(a) * arm
+                                        val dy = sin(a) * arm
+                                        drawLine(Color.White.copy(alpha = alpha * 0.92f), Offset(pos.x - dx, pos.y - dy), Offset(pos.x + dx, pos.y + dy), strokeWidth = strokeMain, cap = StrokeCap.Round)
+                                        // Tiny chevron barbs on each end of the axis
+                                        for (sign in listOf(-1f, 1f)) {
+                                            val bx = pos.x + cos(a) * barbOffset * sign
+                                            val by = pos.y + sin(a) * barbOffset * sign
+                                            val a1 = a + 0.68f
+                                            val a2 = a - 0.68f
+                                            drawLine(Color.White.copy(alpha = alpha * 0.75f), Offset(bx, by), Offset(bx + cos(a1) * barbLen * sign, by + sin(a1) * barbLen * sign), strokeWidth = strokeBarb, cap = StrokeCap.Round)
+                                            drawLine(Color.White.copy(alpha = alpha * 0.75f), Offset(bx, by), Offset(bx + cos(a2) * barbLen * sign, by + sin(a2) * barbLen * sign), strokeWidth = strokeBarb, cap = StrokeCap.Round)
+                                        }
+                                    }
+                                    drawCircle(Color(0xFFFFFFFF).copy(alpha = alpha), radius = rPx * 0.42f, center = pos)
+                                }
+                            } else {
+                                // Crisp distant snow orb
                                 drawCircle(
-                                    color = Color(0xFFFFF0F6).copy(alpha = 0.55f),
-                                    radius = petalR * 0.22f,
-                                    center = Offset(pos.x, pos.y + petalR * 0.15f)
+                                    color = Color(0xFFF8FAFC).copy(alpha = alpha.coerceIn(0.18f, 0.92f)),
+                                    radius = rPx * 0.85f,
+                                    center = pos
                                 )
                             }
                         }
+                        BackgroundEffect.SAKURA -> {
+                            val rot = tSec * (26f + (idx % 4) * 9f) * (if (idx % 2 == 0) 1f else -1f) + idx * 35f + 24f * sin((tSec * 1.4f + phaseOffset).toDouble()).toFloat()
+                            val tiltScale = 0.42f + 0.58f * absSin(tSec * 1.15f + phaseOffset)
+                            val petalR = (6.8f * sizeScale).dp.toPx()
+                            val petalBase = when (idx % 4) {
+                                0 -> Color(0xFFFFC9E3)
+                                1 -> Color(0xFFFFA8CC)
+                                2 -> Color(0xFFFCE7F3)
+                                else -> Color(0xFFF472B6)
+                            }
+                            val alpha = (0.44f + 0.42f * depth).coerceIn(0.32f, 0.88f)
+                            rotate(degrees = rot, pivot = pos) {
+                                if (idx % 6 == 0 && depth > 0.65f) {
+                                    // Full drifting 5-petal sakura blossom with golden stamens
+                                    val blossomR = petalR * 0.85f
+                                    for (pIdx in 0..4) {
+                                        val pa = pIdx * 72f
+                                        rotate(degrees = pa, pivot = pos) {
+                                            particlePath.reset()
+                                            particlePath.moveTo(pos.x, pos.y)
+                                            particlePath.cubicTo(
+                                                pos.x + blossomR * 0.55f, pos.y - blossomR * 0.35f,
+                                                pos.x + blossomR * 0.48f, pos.y - blossomR * 1.05f,
+                                                pos.x + blossomR * 0.14f, pos.y - blossomR * 0.96f
+                                            )
+                                            // Classic sakura tip notch
+                                            particlePath.lineTo(pos.x, pos.y - blossomR * 0.78f)
+                                            particlePath.lineTo(pos.x - blossomR * 0.14f, pos.y - blossomR * 0.96f)
+                                            particlePath.cubicTo(
+                                                pos.x - blossomR * 0.48f, pos.y - blossomR * 1.05f,
+                                                pos.x - blossomR * 0.55f, pos.y - blossomR * 0.35f,
+                                                pos.x, pos.y
+                                            )
+                                            particlePath.close()
+                                            drawPath(
+                                                path = particlePath,
+                                                brush = Brush.verticalGradient(
+                                                    colors = listOf(Color.White.copy(alpha = alpha * 0.92f), petalBase.copy(alpha = alpha)),
+                                                    startY = pos.y - blossomR,
+                                                    endY = pos.y
+                                                )
+                                            )
+                                        }
+                                    }
+                                    drawCircle(color = Color(0xFFFDE047).copy(alpha = alpha * 0.92f), radius = blossomR * 0.19f, center = pos)
+                                } else {
+                                    // Realistic notched drifting sakura petal with 3D tumble foreshortening
+                                    particlePath.reset()
+                                    val w = petalR * tiltScale
+                                    particlePath.moveTo(pos.x, pos.y + petalR * 0.92f)
+                                    particlePath.cubicTo(
+                                        pos.x + w * 0.88f, pos.y + petalR * 0.45f,
+                                        pos.x + w * 1.08f, pos.y - petalR * 0.62f,
+                                        pos.x + w * 0.24f, pos.y - petalR * 0.96f
+                                    )
+                                    particlePath.lineTo(pos.x, pos.y - petalR * 0.66f)
+                                    particlePath.lineTo(pos.x - w * 0.24f, pos.y - petalR * 0.96f)
+                                    particlePath.cubicTo(
+                                        pos.x - w * 1.08f, pos.y - petalR * 0.62f,
+                                        pos.x - w * 0.88f, pos.y + petalR * 0.45f,
+                                        pos.x, pos.y + petalR * 0.92f
+                                    )
+                                    particlePath.close()
+                                    drawPath(
+                                        path = particlePath,
+                                        brush = Brush.linearGradient(
+                                            colors = listOf(Color.White.copy(alpha = alpha * 0.94f), petalBase.copy(alpha = alpha), Color(0xFFEC4899).copy(alpha = alpha * 0.72f)),
+                                            start = Offset(pos.x - w, pos.y - petalR),
+                                            end = Offset(pos.x + w, pos.y + petalR)
+                                        )
+                                    )
+                                    drawLine(
+                                        color = Color(0xFFF472B6).copy(alpha = alpha * 0.42f),
+                                        start = Offset(pos.x, pos.y + petalR * 0.76f),
+                                        end = Offset(pos.x, pos.y - petalR * 0.34f),
+                                        strokeWidth = 0.8.dp.toPx(),
+                                        cap = StrokeCap.Round
+                                    )
+                                }
+                            }
+                        }
                         BackgroundEffect.RAIN -> {
-                            val rainY = ((py + animPhase * (speedScale * 2.2f)) % 1f) * size.height
-                            val rainPos = Offset(px * size.width, rainY)
-                            val len = (14f + (idx % 4) * 6f).dp.toPx()
+                            val rainY = ((py + tCycle * (speedScale * 2.8f)).mod(1f)) * size.height
+                            val slant = 0.20f
+                            val len = (14f + depth * 18f + (idx % 3) * 5f).dp.toPx()
+                            val start = Offset(((px * size.width) - tCycle * 64f * depth).mod(size.width), rainY)
+                            val end = Offset(start.x - len * slant, start.y + len)
+                            val alpha = (0.14f + 0.32f * depth)
                             drawLine(
-                                color = Color(0xFF93C5FD).copy(alpha = 0.36f),
-                                start = rainPos,
-                                end = Offset(rainPos.x - len * 0.22f, rainPos.y + len),
-                                strokeWidth = 1.4.dp.toPx()
+                                brush = Brush.linearGradient(
+                                    colors = listOf(Color.Transparent, Color(0xFFBAE6FD).copy(alpha = alpha)),
+                                    start = start,
+                                    end = end
+                                ),
+                                start = start,
+                                end = end,
+                                strokeWidth = (0.8f + depth * 0.8f).dp.toPx(),
+                                cap = StrokeCap.Round
                             )
-                            if (rainY > size.height * 0.85f) {
-                                val rippleProgress = ((rainY - size.height * 0.85f) / (size.height * 0.15f)).coerceIn(0f, 1f)
-                                drawCircle(
-                                    color = Color(0xFFBAE6FD).copy(alpha = (1f - rippleProgress) * 0.32f),
-                                    radius = (4.dp.toPx() + rippleProgress * 12.dp.toPx()),
-                                    center = Offset(rainPos.x - 3.dp.toPx(), size.height * 0.96f),
-                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
+                            if (rainY > size.height * 0.88f && depth > 0.65f) {
+                                val rippleProgress = ((rainY - size.height * 0.88f) / (size.height * 0.12f)).coerceIn(0f, 1f)
+                                val rw = (6.dp.toPx() + rippleProgress * 18.dp.toPx())
+                                val rh = rw * 0.32f
+                                val rc = Offset(end.x, size.height * 0.96f)
+                                drawOval(
+                                    color = Color(0xFFE0F2FE).copy(alpha = (1f - rippleProgress) * 0.34f),
+                                    topLeft = Offset(rc.x - rw / 2f, rc.y - rh / 2f),
+                                    size = androidx.compose.ui.geometry.Size(rw, rh),
+                                    style = Stroke(width = 0.9.dp.toPx())
                                 )
                             }
                         }
                         BackgroundEffect.FIREFLIES -> {
-                            val fx = ((px + 0.06f * sin(animPhase * 2f * PI.toFloat() + idx)) * size.width).coerceIn(0f, size.width)
-                            val fy = ((py + 0.05f * cos(animPhase * 2f * PI.toFloat() * 0.7f + idx * 1.3f)) * size.height).coerceIn(0f, size.height)
+                            val fx = ((px + 0.08f * sin(tSec * (0.34f + depth * 0.24f) + phaseOffset)) * size.width).coerceIn(0f, size.width)
+                            val fy = ((py + 0.065f * cos(tSec * (0.28f + depth * 0.22f) + idx * 1.1f)) * size.height).coerceIn(0f, size.height)
                             val centerPos = Offset(fx, fy)
-                            val pulse = 0.25f + 0.75f * absSin(animPhase * 4.5f + idx)
-                            val coreR = (2.2f * sizeScale).dp.toPx()
+                            val pulse = (0.18f + 0.82f * absSin(tSec * (0.85f + (idx % 3) * 0.25f) + phaseOffset)).let { it * it }
+                            val coreR = (2.0f * sizeScale).dp.toPx()
+                            val hueColor = if (idx % 3 == 0) Color(0xFFD9F99D) else Color(0xFFFDE047)
                             drawCircle(
                                 brush = Brush.radialGradient(
-                                    colors = listOf(Color(0xFFFEF08A).copy(alpha = pulse * 0.68f), Color.Transparent),
+                                    colors = listOf(hueColor.copy(alpha = pulse * 0.55f), hueColor.copy(alpha = pulse * 0.14f), Color.Transparent),
                                     center = centerPos,
-                                    radius = coreR * 4.8f
+                                    radius = coreR * 7.2f
                                 ),
-                                radius = coreR * 4.8f,
+                                radius = coreR * 7.2f,
                                 center = centerPos
                             )
                             drawCircle(
-                                color = Color(0xFFFEF9C3).copy(alpha = pulse),
+                                color = Color(0xFFFEFCE8).copy(alpha = (0.3f + pulse * 0.7f)),
                                 radius = coreR,
                                 center = centerPos
                             )
                         }
                         BackgroundEffect.AUTUMN_LEAVES -> {
-                            val leafColor = when (idx % 3) {
-                                0 -> Color(0xFFF97316)
-                                1 -> Color(0xFFEA580C)
+                            val leafPrimary = when (idx % 4) {
+                                0 -> Color(0xFFEA580C)
+                                1 -> Color(0xFFD97706)
+                                2 -> Color(0xFFDC2626)
                                 else -> Color(0xFFF59E0B)
                             }
-                            val r = (6.8f * sizeScale).dp.toPx()
-                            val leafRot = animPhase * 220f * (if (idx % 2 == 0) 1f else -1f) +
-                                32f * sin((animPhase * 4f * PI + idx).toFloat()) + idx * 27f
+                            val leafHighlight = lerp(leafPrimary, Color(0xFFFEF3C7), 0.36f)
+                            val r = (7.4f * sizeScale).dp.toPx()
+                            val leafRot = tSec * (18f + (idx % 3) * 8f) * (if (idx % 2 == 0) 1f else -1f) +
+                                34f * sin((tSec * 1.1f + phaseOffset).toDouble()).toFloat() + idx * 29f
+                            val alpha = (0.40f + 0.38f * depth).coerceIn(0.32f, 0.82f)
                             rotate(degrees = leafRot, pivot = pos) {
                                 particlePath.reset()
                                 particlePath.moveTo(pos.x, pos.y - r)
-                                particlePath.quadraticTo(pos.x + r * 0.95f, pos.y, pos.x, pos.y + r)
-                                particlePath.quadraticTo(pos.x - r * 0.95f, pos.y, pos.x, pos.y - r)
+                                particlePath.cubicTo(
+                                    pos.x + r * 0.9f, pos.y - r * 0.35f,
+                                    pos.x + r * 0.7f, pos.y + r * 0.55f,
+                                    pos.x, pos.y + r
+                                )
+                                particlePath.cubicTo(
+                                    pos.x - r * 0.7f, pos.y + r * 0.55f,
+                                    pos.x - r * 0.9f, pos.y - r * 0.35f,
+                                    pos.x, pos.y - r
+                                )
                                 particlePath.close()
-                                drawPath(path = particlePath, color = leafColor.copy(alpha = 0.62f))
+                                drawPath(
+                                    path = particlePath,
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(leafHighlight.copy(alpha = alpha), leafPrimary.copy(alpha = alpha)),
+                                        start = Offset(pos.x - r * 0.5f, pos.y - r),
+                                        end = Offset(pos.x + r * 0.5f, pos.y + r)
+                                    )
+                                )
                                 drawLine(
-                                    color = Color(0xFFFEF3C7).copy(alpha = 0.48f),
-                                    start = Offset(pos.x, pos.y - r * 0.72f),
-                                    end = Offset(pos.x, pos.y + r * 0.85f),
-                                    strokeWidth = 1.dp.toPx(),
+                                    color = Color(0xFFFEF3C7).copy(alpha = alpha * 0.65f),
+                                    start = Offset(pos.x, pos.y - r * 0.75f),
+                                    end = Offset(pos.x, pos.y + r * 1.15f),
+                                    strokeWidth = 0.95.dp.toPx(),
                                     cap = StrokeCap.Round
+                                )
+                                drawLine(
+                                    color = Color(0xFFFEF3C7).copy(alpha = alpha * 0.4f),
+                                    start = Offset(pos.x, pos.y - r * 0.05f),
+                                    end = Offset(pos.x + r * 0.36f, pos.y - r * 0.32f),
+                                    strokeWidth = 0.7.dp.toPx()
+                                )
+                                drawLine(
+                                    color = Color(0xFFFEF3C7).copy(alpha = alpha * 0.4f),
+                                    start = Offset(pos.x, pos.y - r * 0.05f),
+                                    end = Offset(pos.x - r * 0.36f, pos.y - r * 0.32f),
+                                    strokeWidth = 0.7.dp.toPx()
                                 )
                             }
                         }
                         BackgroundEffect.STARS -> {
                             val starCenter = Offset(px * size.width, py * size.height)
-                            val twinkle = 0.20f + 0.78f * absSin(animPhase * 5.2f + idx * 0.75f)
-                            val r = (1.6f + (idx % 3) * 0.7f).dp.toPx()
+                            val twinkle = 0.16f + 0.84f * absSin(tSec * (0.9f + (idx % 3) * 0.45f) + phaseOffset)
+                            val r = (0.9f + depth * 1.1f + (if (idx % 7 == 0) 0.8f else 0f)).dp.toPx()
+                            val starColor = when (idx % 5) {
+                                0 -> Color(0xFFE0F2FE)
+                                1 -> Color(0xFFFEF9C3)
+                                else -> Color.White
+                            }
                             drawCircle(
-                                color = Color.White.copy(alpha = twinkle * 0.32f),
-                                radius = r * 2.4f,
+                                brush = Brush.radialGradient(
+                                    colors = listOf(starColor.copy(alpha = twinkle * 0.55f), Color.Transparent),
+                                    center = starCenter,
+                                    radius = r * 3.8f
+                                ),
+                                radius = r * 3.8f,
                                 center = starCenter
                             )
-                            drawLine(
-                                color = Color.White.copy(alpha = twinkle * 0.8f),
-                                start = Offset(starCenter.x - r * 2.2f, starCenter.y),
-                                end = Offset(starCenter.x + r * 2.2f, starCenter.y),
-                                strokeWidth = 1.dp.toPx()
-                            )
-                            drawLine(
-                                color = Color.White.copy(alpha = twinkle * 0.8f),
-                                start = Offset(starCenter.x, starCenter.y - r * 2.2f),
-                                end = Offset(starCenter.x, starCenter.y + r * 2.2f),
-                                strokeWidth = 1.dp.toPx()
-                            )
+                            if (idx % 5 == 0) {
+                                val flare = r * 3.1f
+                                drawLine(starColor.copy(alpha = twinkle * 0.78f), Offset(starCenter.x - flare, starCenter.y), Offset(starCenter.x + flare, starCenter.y), strokeWidth = 0.85.dp.toPx())
+                                drawLine(starColor.copy(alpha = twinkle * 0.78f), Offset(starCenter.x, starCenter.y - flare), Offset(starCenter.x, starCenter.y + flare), strokeWidth = 0.85.dp.toPx())
+                            }
                             drawCircle(
-                                color = Color.White.copy(alpha = twinkle),
+                                color = starColor.copy(alpha = twinkle),
                                 radius = r,
                                 center = starCenter
                             )
@@ -652,8 +893,6 @@ fun PlayerBackgroundDialog(
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.secondary
-    val modes = PlayerBackgroundMode.entries
-    val modeRows = remember(modes) { modes.chunked(3) }
     val showFineTuning = settings.playerBackgroundMode != PlayerBackgroundMode.NONE
     val showBlurControl = settings.playerBackgroundMode == PlayerBackgroundMode.ARTWORK ||
         settings.playerBackgroundMode == PlayerBackgroundMode.CUSTOM
@@ -800,79 +1039,37 @@ fun PlayerBackgroundDialog(
                     }
                 }
 
-                // Compact 3x2 Grid of Background Modes
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    modeRows.forEach { rowModes ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            rowModes.forEach { mode ->
-                                val selected = settings.playerBackgroundMode == mode
-                                val modeIcon = when (mode) {
-                                    PlayerBackgroundMode.NONE -> MikaIcons.Close
-                                    PlayerBackgroundMode.ARTWORK -> MikaIcons.MusicNote
-                                    PlayerBackgroundMode.CUSTOM -> MikaIcons.Palette
-                                    PlayerBackgroundMode.MESH_GRADIENT -> MikaIcons.Disc
-                                    PlayerBackgroundMode.AMBIENT_LIGHTS -> MikaIcons.Sun
-                                    PlayerBackgroundMode.BOKEH -> MikaIcons.Star
-                                }
-                                Surface(
-                                    onClick = {
-                                        onSelectMode(mode)
-                                        if (mode == PlayerBackgroundMode.CUSTOM && settings.playerBackgroundCustomUri.isBlank()) {
-                                            onPickCustomImage()
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) {
-                                        accent.copy(alpha = 0.18f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f)
-                                    },
-                                    border = BorderStroke(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) accent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("player_bg_mode_${mode.name.lowercase()}")
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = modeIcon,
-                                            contentDescription = mode.label,
-                                            tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(mikaScaledIcon(16.dp))
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            text = mode.label,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
-                                            ),
-                                            color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                            if (rowModes.size < 3) {
-                                repeat(3 - rowModes.size) {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
+                // Background Style Picker (6 modes)
+                SettingsDropdownRow(
+                    title = "Background Style",
+                    selectedValue = settings.playerBackgroundMode,
+                    options = PlayerBackgroundMode.entries.map { mode ->
+                        val modeIcon = when (mode) {
+                            PlayerBackgroundMode.NONE -> MikaIcons.Close
+                            PlayerBackgroundMode.ARTWORK -> MikaIcons.MusicNote
+                            PlayerBackgroundMode.CUSTOM -> MikaIcons.Palette
+                            PlayerBackgroundMode.MESH_GRADIENT -> MikaIcons.Disc
+                            PlayerBackgroundMode.AMBIENT_LIGHTS -> MikaIcons.Sun
+                            PlayerBackgroundMode.BOKEH -> MikaIcons.Star
                         }
-                    }
-                }
+                        SettingsDropdownOption(
+                            value = mode,
+                            label = mode.label,
+                            icon = modeIcon,
+                            testTag = "player_bg_mode_${mode.name.lowercase()}"
+                        )
+                    },
+                    onSelect = { mode ->
+                        onSelectMode(mode)
+                        if (mode == PlayerBackgroundMode.CUSTOM && settings.playerBackgroundCustomUri.isBlank()) {
+                            onPickCustomImage()
+                        }
+                    },
+                    leadingIcon = MikaIcons.Palette,
+                    rowTestTag = "player_bg_mode_dropdown",
+                    popupTestTag = "player_bg_mode_popup",
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                )
 
                 AnimatedVisibility(visible = showFineTuning) {
                     Column(
@@ -1047,6 +1244,6 @@ private fun DialogSwitchRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        MikaSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

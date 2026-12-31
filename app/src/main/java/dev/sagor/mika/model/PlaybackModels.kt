@@ -53,7 +53,9 @@ data class SleepTimerState(
     val remainingMs: Long = 0L,
     val stopAtEndOfTrack: Boolean = false,
     val totalConfiguredMs: Long = 0L,
-    val fadeOutEnabled: Boolean = true
+    val fadeOutEnabled: Boolean = true,
+    val remainingTracks: Int = 0,
+    val totalConfiguredTracks: Int = 0
 )
 
 @Immutable
@@ -62,6 +64,7 @@ data class PlaybackUiState(
     val queue: List<Song> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val remainingTrackRepeats: Int = 0,
@@ -79,7 +82,7 @@ data class PlaybackProgressState(
 
 fun PlaybackUiState.resolvedPlayMode(): PlayMode = when {
     remainingTrackRepeats > 0 || repeatMode == RepeatMode.ONE -> PlayMode.REPEAT_CURRENT_TRACK
-    repeatMode == RepeatMode.ALL && shuffleEnabled -> PlayMode.REPEAT_ALL_SHUFFLE
+    shuffleEnabled -> PlayMode.REPEAT_ALL_SHUFFLE
     repeatMode == RepeatMode.ALL -> PlayMode.REPEAT_ALL_QUEUE
     else -> PlayMode.STOP_ON_LAST_TRACK
 }

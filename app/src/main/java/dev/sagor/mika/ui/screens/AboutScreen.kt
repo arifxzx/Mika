@@ -94,11 +94,12 @@ private const val MIKA_SUPPORT_EMAIL = "s1.sagor.main@gmail.com"
 @Composable
 fun AboutScreen(
     stats: LibraryStats,
-    appIconPreset: AppIconPreset = AppIconPreset.BOY,
+    appIconPreset: AppIconPreset = AppIconPreset.DEFAULT,
     settings: AppSettings = AppSettings(),
     onBack: () -> Unit,
     onOpenBackup: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenProfile: () -> Unit = {}
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val secondaryAccent = LocalMikaColors.current.accentSecondary
@@ -169,7 +170,7 @@ fun AboutScreen(
                     GuideBullet("Swipe Mini-Player Up/Down", "Drag the Mini-Player upward to expand Full Player, or swipe left/right to skip tracks.")
                     GuideBullet("Artwork Gestures & Swipes", "Tap artwork for details or lyrics, swipe horizontally to skip tracks, or customize swipe actions in Settings.")
                     GuideBullet("Smart DSP & Auto Coloring", "Customize 5-band Equalizer, Speed & Pitch, and Auto Coloring in Settings.")
-                    GuideBullet("Offline Backup", "Back up playlists, favorites, play history, and settings locally to Internal Storage/Mika/Backups.")
+                    GuideBullet("Offline Backup", "Back up playlists, favorites, play history, and settings locally to Internal Storage/Mika Player/Backups.")
                 }
             },
             confirmButton = {
@@ -189,7 +190,7 @@ fun AboutScreen(
                     GuideBullet("Audio & Video Home", "Unified Home hub across audio mixes, recent listens, playlists, and videos.")
                     GuideBullet("Real Waveform & Player Styles", "Added real waveform seek bars, capsule/broken playback icon sets, and floating PiP video window.")
                     GuideBullet("Mood, Rating & History", "Track rating stars, mood tags, dedicated History tab, and customizable tab actions.")
-                    GuideBullet("Smart Indexing & Backups", "Auto media discovery, .nomedia support, duplicate finder, and Internal Storage/Mika/Backups snapshots.")
+                    GuideBullet("Smart Indexing & Backups", "Auto media discovery, .nomedia support, duplicate finder, and Internal Storage/Mika Player/Backups snapshots.")
                 }
             },
             confirmButton = {
@@ -263,14 +264,7 @@ fun AboutScreen(
         val deviceAbis = remember {
             Build.SUPPORTED_ABIS.joinToString(", ").ifBlank { "arm64-v8a" }
         }
-        val aboutIconRes = when (appIconPreset) {
-            AppIconPreset.BOY -> R.drawable.ic_app_preset_boy
-            AppIconPreset.GIRL -> R.drawable.ic_app_preset_girl
-            AppIconPreset.BLACK -> R.drawable.ic_app_preset_black
-            AppIconPreset.BLUE -> R.drawable.ic_app_preset_blue
-            AppIconPreset.MI -> R.drawable.ic_app_preset_mi
-            AppIconPreset.HEADPHONE_M -> R.drawable.ic_app_preset_headphone
-        }
+        val aboutIconRes = dev.sagor.mika.util.AppIconManager.previewDrawableRes(appIconPreset)
         Dialog(
             onDismissRequest = { showAppInfoDialog = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -420,7 +414,7 @@ fun AboutScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.End
                     ) {
                         TextButton(
@@ -501,7 +495,7 @@ fun AboutScreen(
                     }
 
                     Text(
-                        text = "Crafting fast, offline-first Hi-Res audio & media experiences for Android with clean Material 3 design.",
+                        text = "Independent Android developer from Bangladesh passionate about Kotlin, clean interfaces, and building thoughtful everyday software.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -579,7 +573,7 @@ fun AboutScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("about_screen"),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 120.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Hero Card with Overlapping Centered Circular Icon + Inline Developer Row
@@ -675,6 +669,69 @@ fun AboutScreen(
                                         modifier = Modifier.size(mikaScaledIcon(18.dp))
                                     )
                                 }
+
+                                Spacer(Modifier.height(8.dp))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                Spacer(Modifier.height(8.dp))
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(onClick = onOpenProfile)
+                                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                                        .testTag("about_user_profile_row"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = accent.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.45f)),
+                                        modifier = Modifier.size(46.dp)
+                                    ) {
+                                        if (settings.userProfileAvatarUri.isNotBlank()) {
+                                            coil.compose.AsyncImage(
+                                                model = settings.userProfileAvatarUri,
+                                                contentDescription = "User profile avatar",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = MikaIcons.User,
+                                                    contentDescription = "User profile",
+                                                    tint = accent,
+                                                    modifier = Modifier.size(mikaScaledIcon(22.dp))
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = settings.userProfileName.ifBlank { "Music Lover" },
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Profile & Dashboard · Tap to open",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = MikaIcons.ArrowRight,
+                                        contentDescription = "Open user profile",
+                                        tint = accent,
+                                        modifier = Modifier.size(mikaScaledIcon(18.dp))
+                                    )
+                                }
                             }
                         }
 
@@ -684,14 +741,7 @@ fun AboutScreen(
                             border = BorderStroke(3.dp, MaterialTheme.colorScheme.background),
                             modifier = Modifier.size(88.dp)
                         ) {
-                            val aboutIconRes = when (appIconPreset) {
-                                AppIconPreset.BOY -> R.drawable.ic_app_preset_boy
-                                AppIconPreset.GIRL -> R.drawable.ic_app_preset_girl
-                                AppIconPreset.BLACK -> R.drawable.ic_app_preset_black
-                                AppIconPreset.BLUE -> R.drawable.ic_app_preset_blue
-                                AppIconPreset.MI -> R.drawable.ic_app_preset_mi
-                                AppIconPreset.HEADPHONE_M -> R.drawable.ic_app_preset_headphone
-                            }
+                            val aboutIconRes = dev.sagor.mika.util.AppIconManager.previewDrawableRes(appIconPreset)
                             Image(
                                 painter = painterResource(id = aboutIconRes),
                                 contentDescription = "Mika Player icon",
@@ -739,7 +789,7 @@ fun AboutScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
                             ) {
                                 AboutActionRow(
                                     icon = MikaIcons.Telegram,
